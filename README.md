@@ -1,5 +1,7 @@
 # 团队 AI 自动化视频生产工作流
 
+ORIN 本地工作台的最新公开源码见 [workbench-local/README.md](workbench-local/README.md)。公开快照包含共享素材库示例和动态图文、白板讲解两种通用样片；成员账号及授权数据不随仓库发布。
+
 以 PDF v3.0 为准。每个成员独立运行、独立配置和授权。看[实现与验收对照](docs/pdf-v3-alignment.md)了解当前覆盖范围。
 
 ## 首次启动

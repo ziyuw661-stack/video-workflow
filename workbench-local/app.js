@@ -1,0 +1,727 @@
+'use strict';
+
+const routes = {
+  home: ['首页', 'M2 7 8 2l6 5v7H9v-4H7v4H2Z'],
+  create: ['创建视频', 'M7 2h2v5h5v2H9v5H7V9H2V7h5z'],
+  automation: ['视频管理', 'M3 1 15 8 3 15Zm1 2v10l9-5Z'],
+  styleStudio: ['风格工作室', 'M8 1 14 8 8 15 2 8 8 1Zm0 3v8M4 8h8'],
+  today: ['今日', 'M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1Zm-1 10L4 8l1-1 2 2 4-4 1 1z'],
+  calendar: ['日历', 'M3 1h1v2h8V1h1v2h2v12H1V3h2Zm-1 6v7h12V7Z'],
+  materials: ['素材', 'M1 3h5l2 2h7v9H1Z'],
+  accounts: ['账号与数据', 'M6 2a3 3 0 1 0 0 6 3 3 0 0 0 0-6Zm-5 12v-1a5 5 0 0 1 10 0v1Zm11 0v-1a6 6 0 0 0-1-3 4 4 0 0 1 4 4Z'],
+  dashboard: ['看板', 'M2 2h5v5H2zM9 2h5v5H9zM2 9h5v5H2zM9 9h5v5H9z'],
+  review: ['复盘', 'M2 8h3v6H2Zm5-6h3v12H7Zm5 4h2v8h-2Z'],
+  revenue: ['变现', 'M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1Zm-.6 2h1.2v1c1.3.2 2 .9 2 1.9H9.3c0-.4-.4-.7-1.1-.7-.7 0-1 .2-1 .6 0 1 3.6.4 3.6 2.8 0 1.2-.9 1.9-2.2 2.1v1.2H7.4v-1.2C6 10.5 5.2 9.7 5.2 8.6h1.4c0 .6.6.9 1.4.9s1.2-.2 1.2-.7c0-1-3.6-.4-3.6-2.8 0-1 .7-1.8 1.8-2Z'],
+  pricing: ['套餐与用量', 'M2 3h12v10H2zM4 6h8M4 9h5'],
+};
+const defaultRoute = 'home';
+const themes = { orin: ['ORIN 蓝', '#1d4fb8', '#f8fafc'] };
+const regionNames = { domestic: '国内', overseas: '海外' };
+const tierNames = { lead: '主力号', dist: '分发号', test: '测试号' };
+const taskKinds = { publish: '发布', produce: '制作', review: '复盘', other: '其他' };
+const taskStatuses = { todo: '待办', in_progress: '进行中', done: '已完成' };
+const materialTypes = { benchmark: '爆款对标', topic: '选题', script: '脚本', asset: '素材文件' };
+const materialStatuses = { pool: '在池中', in_progress: '进行中', used: '已用', archived: '已归档' };
+const revenueCategories = { incentive: '平台激励·任务', commerce: '带货佣金·小店', ad_share: '广告分成·流量收益', brand: '品牌合作', live_gift: '直播打赏', membership: '会员', paid_content: '付费内容', other: '其他' };
+const queueStatuses = { pending: '待审核', approved: '已通过', rejected: '已打回', published: '已发布' };
+const exportNames = { accounts: '账号表', videos: '视频数据', dailyStats: '每日数据', revenues: '收益记录', tasks: '排期任务', materials: '素材库' };
+const collectionKeys = [...Object.keys(exportNames), 'pool', 'reviews', 'reviewQueue', 'checklist'];
+const renderers = {};
+const actions = {};
+const $ = id => document.getElementById(id);
+const h = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
+const sum = (rows, key) => rows.reduce((total, row) => total + (Number(row[key]) || 0), 0);
+const mean = (rows, key) => {
+  const values = rows.filter(row => row[key] !== null && row[key] !== undefined && row[key] !== '');
+  return values.length ? sum(values, key) / values.length : null;
+};
+const percent = (value, decimals = 1) => value == null ? '—' : Number(value).toFixed(decimals) + '%';
+const money = value => '¥' + Number(value).toFixed(2);
+const compact = (value, decimals = value >= 100000 ? 0 : 1) => value >= 10000 ? (value / 10000).toFixed(decimals) + '万' : String(Math.round(value));
+const currentDate = () => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+const dayShift = (date, delta) => {
+  const utc = new Date(date + 'T12:00:00Z');
+  utc.setUTCDate(utc.getUTCDate() + delta);
+  return utc.toISOString().slice(0, 10);
+};
+const shortDate = date => date ? Number(date.slice(5, 7)) + '月' + Number(date.slice(8, 10)) + '日' : '—';
+const newest = (rows, key = 'date') => rows.slice().sort((a, b) => String(b[key] || '').localeCompare(String(a[key] || '')) || b.id - a.id);
+const button = (label, action, value = '', css = '') => `<button type="button" class="${css}" data-action="${action}" data-value="${h(value)}">${h(label)}</button>`;
+const heading = (title, sub = '', action = '') => `<header class="section-intro"><div class="row"><div><h1>${h(title)}</h1>${sub ? '<p class="sub">' + h(sub) + '</p>' : ''}</div>${action}</div></header>`;
+const panel = (title, content, sub = '', action = '') => `<section class="panel" aria-label="${h(title)}"><div class="panel-head"><div><h2>${h(title)}</h2>${sub ? '<p>' + h(sub) + '</p>' : ''}</div>${action}</div>${content}</section>`;
+const empty = (message = '暂无记录') => `<p class="muted">${h(message)}</p>`;
+const badge = text => `<span class="tag">${h(text)}</span>`;
+const platformIdentity = {
+  抖音: {
+    key: 'douyin', color: '#181923', tint: '#ededf4',
+    mark: '<path fill="#25e7e0" d="M13 3h2.9a4.7 4.7 0 0 0 4.2 4v3.1c-1.6 0-3-.5-4.2-1.2v6.5a5.3 5.3 0 1 1-5.4-5.3h.9v3.1a2.3 2.3 0 1 0 1.6 2.2z" transform="translate(-.7 .7)"/><path fill="#fff" d="M13 3h2.9a4.7 4.7 0 0 0 4.2 4v3.1c-1.6 0-3-.5-4.2-1.2v6.5a5.3 5.3 0 1 1-5.4-5.3h.9v3.1a2.3 2.3 0 1 0 1.6 2.2z"/>'
+  },
+  视频号: {
+    key: 'channels', color: '#078748', tint: '#e8f7ed',
+    mark: '<path d="M3 12a4.5 4.5 0 0 1 7.8-3l4.4 6a3.1 3.1 0 1 0 0-6l-4.4 6A4.5 4.5 0 0 1 3 12Z" fill="none" stroke="white" stroke-width="2" stroke-linecap="round"/><path d="m17.7 10.5 2.4 1.5-2.4 1.5z" fill="white"/>'
+  },
+  小红书: {
+    key: 'rednote', color: '#cc1842', tint: '#fdebf0', iconColor: '#ff2442',
+    mark: '<text x="12" y="14.45" text-anchor="middle" fill="white" stroke="white" stroke-width=".16" stroke-linejoin="round" font-size="6.4" font-weight="900" letter-spacing="-.24" font-family="Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif">小红书</text>'
+  },
+  公众号: {
+    key: 'wechat', color: '#087967', tint: '#e5f5ef',
+    mark: '<path d="M3.4 7.3c2.5-2.6 7-2.9 10-.7C8 6.5 5 10 6.2 14.5l-3 1 .6-2.4a4.5 4.5 0 0 1-.4-5.8Z" fill="#d2fae8"/><path d="M15 7.5c3.9 0 7 2.5 7 5.6 0 1.4-.7 2.7-1.8 3.7l.5 2.1-2.5-1c-.9.5-2 .7-3.2.7-3.9 0-7-2.5-7-5.5 0-3.1 3.1-5.6 7-5.6Z" fill="white"/><path d="M12.6 12h.1m4.6 0h.1" stroke="#087967" stroke-width="2" stroke-linecap="round"/>'
+  },
+  TikTok: {
+    key: 'tiktok', color: '#075d68', tint: '#e4f4f5',
+    mark: '<path fill="#25f4ee" d="M13 3h2.9a4.7 4.7 0 0 0 4.2 4v3.1c-1.6 0-3-.5-4.2-1.2v6.5a5.3 5.3 0 1 1-5.4-5.3h.9v3.1a2.3 2.3 0 1 0 1.6 2.2z" transform="translate(-.9 -.5)"/><path fill="#fe4671" d="M13 3h2.9a4.7 4.7 0 0 0 4.2 4v3.1c-1.6 0-3-.5-4.2-1.2v6.5a5.3 5.3 0 1 1-5.4-5.3h.9v3.1a2.3 2.3 0 1 0 1.6 2.2z" transform="translate(.8 .6)"/><path fill="#fff" d="M13 3h2.9a4.7 4.7 0 0 0 4.2 4v3.1c-1.6 0-3-.5-4.2-1.2v6.5a5.3 5.3 0 1 1-5.4-5.3h.9v3.1a2.3 2.3 0 1 0 1.6 2.2z"/>'
+  },
+  YouTube: {
+    key: 'youtube', color: '#c92331', tint: '#fbe9e9',
+    mark: '<rect x="3" y="6" width="18" height="12" rx="3.7" fill="white"/><path d="m10.4 9 5 3-5 3z" fill="#c92331"/>'
+  },
+  Instagram: {
+    key: 'instagram', color: '#c13584', tint: '#fbeaf4',
+    mark: '<rect x="4" y="4" width="16" height="16" rx="4.6" fill="none" stroke="white" stroke-width="2"/><circle cx="12" cy="12" r="3.6" fill="none" stroke="white" stroke-width="2"/><circle cx="16.9" cy="7.1" r="1.3" fill="white"/>'
+  },
+  Facebook: {
+    key: 'facebook', color: '#1877f2', tint: '#e7f0fe',
+    mark: '<circle cx="12" cy="12" r="9" fill="white"/><path d="M13.6 20.5v-6.2h2.1l.4-2.5h-2.5v-1.6c0-.7.3-1.4 1.5-1.4h1.2V6.6s-1-.2-2-.2c-2.1 0-3.4 1.3-3.4 3.5v1.9H8.6v2.5h2.3v6.1a9 9 0 0 0 2.7.1z" fill="#1877f2"/>'
+  }
+};
+const platformAliases = {
+  douyin: '抖音', 'wechat channels': '视频号', 'wechat video accounts': '视频号', 微信视频号: '视频号',
+  xiaohongshu: '小红书', rednote: '小红书', 微信公众号: '公众号', 'wechat official account': '公众号',
+  tiktok: 'TikTok', 'tik tok': 'TikTok', youtube: 'YouTube', yt: 'YouTube',
+  instagram: 'Instagram', ig: 'Instagram', facebook: 'Facebook', fb: 'Facebook'
+};
+const knownPlatform = name => {
+  const label = String(name || '').trim();
+  const alias = label.toLowerCase();
+  return Object.hasOwn(platformAliases, alias) ? platformAliases[alias] : label;
+};
+const platformDesign = name => {
+  const key = knownPlatform(name);
+  return Object.hasOwn(platformIdentity, key) ? platformIdentity[key] : { key: 'other', color: '#586271', tint: '#edf0f4' };
+};
+const platformStyle = name => `--platform-color:${platformDesign(name).color};--platform-tint:${platformDesign(name).tint}`;
+function platformIcon(name, extra = '') {
+  const design = platformDesign(name);
+  const fallback = String(name || '').trim();
+  const mark = design.mark || `<text x="12" y="16" text-anchor="middle" fill="white" font-size="10" font-weight="700" font-family="system-ui, sans-serif">${h(Array.from(fallback)[0] || '·')}</text>`;
+  return `<svg class="platform-icon" ${extra} aria-hidden="true" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="${design.iconColor || design.color}"/>${mark}</svg>`;
+}
+const platformBadge = (name, iconOnly = false) => name
+  ? `<span class="platform-badge" data-platform="${platformDesign(name).key}" style="${platformStyle(name)}"${iconOnly ? ' title="' + h(name) + '"' : ''}>${platformIcon(name)}${iconOnly ? '<span class="visually-hidden">' + h(name) + '</span>' : h(name)}</span>`
+  : '<span class="muted">—</span>';
+const regionBadge = value => `<span class="tag region-tag" data-region="${value === 'domestic' ? 'domestic' : value === 'overseas' ? 'overseas' : 'other'}">${h(regionNames[value] || '未分类')}</span>`;
+const table = (columns, rows) => rows.length ? `<div class="table-wrap"><table><thead><tr>${columns.map(col => '<th scope="col">' + h(col) + '</th>').join('')}</tr></thead><tbody>${rows.map(row => '<tr>' + row.map(cell => '<td>' + cell + '</td>').join('') + '</tr>').join('')}</tbody></table></div>` : empty();
+const select = (label, action, options, value) => `<label>${h(label)} <select data-change="${action}">${Object.entries(options).map(([key, text]) => `<option value="${h(key)}"${String(value) === key ? ' selected' : ''}>${h(text)}</option>`).join('')}</select></label>`;
+const safeUrl = value => {
+  try { const url = new URL(value); return ['https:', 'http:'].includes(url.protocol) ? url.href : ''; }
+  catch { return ''; }
+};
+
+let data, etag, saving = false;
+let route = defaultRoute;
+let scope = 'all';
+let days = 0;
+const savedTheme = localStorage.getItem('wb-theme');
+let theme = Object.hasOwn(themes, savedTheme) ? savedTheme : 'orin';
+const savedMode = localStorage.getItem('wb-mode');
+let mode = savedMode === 'night' ? 'night' : 'day';
+function applyMode(next = mode) {
+  mode = next === 'night' ? 'night' : 'day';
+  document.documentElement.dataset.mode = mode;
+  localStorage.setItem('wb-mode', mode);
+  const toggle = $('mode-toggle');
+  if (toggle) {
+    toggle.setAttribute('aria-checked', String(mode === 'night'));
+    const label = mode === 'night' ? '切换到日间模式' : '切换到夜间模式';
+    toggle.setAttribute('aria-label', label);
+    toggle.title = label;
+  }
+  applyTheme();
+}
+applyMode();
+const operator = localStorage.getItem('wb-operator') || '用户';
+let teamUser = null;
+let teamMode = false;
+let localSignup = false;
+let teamSessions;
+const account = id => data.accounts.find(record => String(record.id) === String(id));
+const accountName = id => account(id)?.name || '—';
+const scopedAccounts = () => data.accounts.filter(record => scope === 'all' || record.region === scope);
+const inScope = row => scope === 'all' || account(row.account_id)?.region === scope;
+const todayTasks = () => data.tasks.filter(task => inScope(task) && task.date <= currentDate() && task.status !== 'done');
+
+function status(message, error = false) {
+  const notice = $('status');
+  notice.hidden = !message;
+  notice.dataset.error = error;
+  notice.querySelector('span').textContent = message;
+  notice.querySelector('button').hidden = !error;
+}
+
+function showActionError(error) {
+  const technical = error instanceof ReferenceError || error instanceof TypeError || error instanceof SyntaxError;
+  if (technical) console.error(error);
+  const message = technical ? '操作未完成，请刷新工作台后重试。' : (error?.message || '操作未完成，请重试。');
+  const dialog = $('video-create-dialog')?.open ? $('video-create-dialog') : $('editor');
+  if (!dialog.open) return status(message, true);
+  let feedback = dialog.querySelector('.form-error');
+  if (!feedback) {
+    feedback = document.createElement('p');
+    feedback.className = 'form-error';
+    feedback.setAttribute('role', 'alert');
+    dialog.append(feedback);
+  }
+  feedback.hidden = false;
+  feedback.textContent = message;
+}
+
+function normalize(snapshot, fromImport = false) {
+  if (!snapshot || typeof snapshot !== 'object' || !Array.isArray(snapshot.accounts)) throw new Error('请选择工作台导出的完整 JSON 备份。');
+  const normalized = { ...snapshot, settings: { ...snapshot.settings } };
+  for (const key of collectionKeys) {
+    const source = snapshot[key] ?? (key === 'reviewQueue' ? snapshot.queue : undefined);
+    if (fromImport && !Array.isArray(source) && Object.hasOwn(exportNames, key)) throw new Error('备份缺少「' + exportNames[key] + '」。');
+    normalized[key] = source ?? [];
+    if (!Array.isArray(normalized[key]) || !normalized[key].every(row => row && Number.isSafeInteger(row.id) && row.id > 0) ||
+      new Set(normalized[key].map(row => row.id)).size !== normalized[key].length) throw new Error('记录编号无效或重复：' + key);
+  }
+  normalized.seq = collectionKeys.reduce((next, key) => normalized[key].reduce((max, row) => Math.max(max, row.id + 1), next), Math.max(1, Number(snapshot.seq) || 1));
+  return normalized;
+}
+
+async function persist(change) {
+  if (saving) throw new Error('正在保存，请稍后再试。');
+  saving = true;
+  try {
+    const next = structuredClone(data);
+    const replacement = change(next);
+    const snapshot = replacement || next;
+    const response = await fetch('/api/data', { method: 'PUT', headers: { 'Content-Type': 'application/json', 'If-Match': etag }, body: JSON.stringify(snapshot) });
+    if (!response.ok) throw new Error(await response.text());
+    data = snapshot;
+    etag = response.headers.get('ETag');
+    status('');
+    render();
+  } finally {
+    saving = false;
+  }
+}
+
+function applyTheme() {
+  const [name, accent, side] = themes[theme];
+  const night = document.documentElement.dataset.mode === 'night';
+  document.documentElement.style.setProperty('--accent', night ? '' : accent);
+  document.documentElement.style.setProperty('--side', night ? '' : side);
+  const swatches = Object.entries(themes).map(([key, [label, color]]) => `<button type="button" class="swatch" aria-label="${label}" title="${label}" aria-pressed="${key === theme}" data-action="theme" data-value="${key}" style="--swatch:${color}"></button>`).join('') + '<span>' + name + '</span>';
+  $('themes').innerHTML = swatches;
+  if ($('profile-themes')) $('profile-themes').innerHTML = swatches;
+}
+
+function render() {
+  ORIN_I18N.mount();
+  const focus = document.activeElement?.matches(':focus-visible') ? document.activeElement : null;
+  const { action, value, change } = focus?.dataset || {};
+  const count = todayTasks().length;
+  const sidebarRoute = { dashboard: 'accounts', today: 'calendar' }[route] || route;
+  $('nav').innerHTML = Object.entries(routes).filter(([key]) => !['dashboard', 'today', 'review'].includes(key)).map(([key, [label, icon]]) => `<button type="button" data-action="nav" data-value="${key}"${key === sidebarRoute ? ' aria-current="page"' : ''}><svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="${icon}"/></svg>${label}${key === 'calendar' && count ? `<span class="counter">${count}</span>` : ''}</button>`).join('');
+  $('breadcrumb').innerHTML = '工作台 / <b>' + routes[sidebarRoute][0] + '</b>' + (route !== 'dashboard' && scope !== 'all' ? ' ' + button(regionNames[scope] + ' ×', 'scope', 'all', 'scope-reset') : '');
+  const accounts = scopedAccounts();
+  $('header-summary').textContent = route === 'home' ? '' : accounts.length + ' 个账号 · 总粉丝 ' + compact(sum(accounts, 'followers'));
+  $('notifications').innerHTML = '<svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 1.1c2.1 0 3.6 1.7 3.6 4v3.3l1.6 2.4v.6H2.8v-.6l1.6-2.4V5.1c0-2.3 1.5-4 3.6-4Zm-1.9 11.4h3.8a1.9 1.9 0 0 1-3.8 0Z"/></svg>' + (count ? `<span class="counter">${count}</span>` : '');
+  $('notifications').setAttribute('aria-label', '消息提醒：' + count + ' 件待处理');
+  const displayName = teamUser?.name || operator;
+  const profile = `<span class="profile-layout"><span class="avatar" aria-hidden="true">${h(Array.from(displayName)[0])}</span><strong>${h(displayName)}</strong><span class="profile-arrow" aria-hidden="true">⌄</span></span>`;
+  $('profile').innerHTML = profile;
+  $('sidebar-profile').innerHTML = profile;
+  resetChartTip();
+  $('main').dataset.page = route;
+  const accountTabs = sidebarRoute === 'accounts' ? `<nav class="row section-tabs" aria-label="账号与数据">
+    ${chip('账号管理','nav','accounts',route === 'accounts')}${chip('数据看板','nav','dashboard',route === 'dashboard')}</nav>` : '';
+  const calendarTabs = sidebarRoute === 'calendar' ? `<nav class="row section-tabs" aria-label="日历视图">
+    ${chip('排期日历','nav','calendar',route === 'calendar')}${chip('今日待办','nav','today',route === 'today')}</nav>` : '';
+  const main = $('main');
+  try {
+    main.innerHTML = (route !== 'dashboard' && scope !== 'all' ? '<div class="mobile-scope">' + button('当前范围：' + regionNames[scope] + ' · 清除', 'scope', 'all', 'scope-reset') + '</div>' : '') + accountTabs + calendarTabs + renderers[route]();
+  } catch (error) {
+    console.error('工作台页面渲染失败', route, error);
+    const retry = button('重试当前页面', 'nav', route, 'primary');
+    const home = route === defaultRoute ? '' : button('返回首页', 'nav', defaultRoute);
+    main.innerHTML = accountTabs + calendarTabs + heading('当前页面暂时打不开', '可以重试，或从左侧打开其他页面。', retry + home);
+    return;
+  }
+  if (route === 'styleStudio' && typeof loadStyleStudio === 'function') loadStyleStudio().catch(error => status(error.message, true));
+  ORIN_I18N.apply(document.body);
+  if (focus && !focus.isConnected && (action || change)) {
+    const replacement = [...document.querySelectorAll('[data-action], [data-change]')]
+      .find(node => (action && node.dataset.action === action && node.dataset.value === value) ||
+        (change && node.dataset.change === change && node.dataset.id === focus.dataset.id));
+    replacement?.focus({ preventScroll: true });
+  }
+}
+
+function navigate(target, replace = false) {
+  if (target === 'review') {
+    target = 'dashboard';
+    replace = true;
+  }
+  if (!Object.hasOwn(routes, target)) return;
+  route = target;
+  if (location.hash.slice(1) !== route) history[replace ? 'replaceState' : 'pushState'](null, '', '#' + route);
+  $('search-results').hidden = true;
+  render();
+  window.scrollTo(0, 0);
+  if (target === 'automation' || target === 'home') refreshVideoPage();
+  if (target === 'materials') refreshSharedLibrary();
+}
+
+function search() {
+  const q = $('search').value.trim().toLowerCase();
+  const box = $('search-results');
+  box.hidden = !q || !data;
+  if (box.hidden) return;
+  const groups = { accounts: '账号', videos: '视频', materials: '素材', tasks: '任务' };
+  const matches = Object.entries(groups).flatMap(([key, label]) => data[key].filter(row => [row.name, row.title, row.platform, row.direction, row.note, key !== 'accounts' ? accountName(row.account_id) : ''].some(value => String(value || '').toLowerCase().includes(q))).slice(0, 5)
+    .map(row => {
+      const platform = row.platform || account(row.account_id)?.platform;
+      return `<button type="button" class="search-result" data-action="searchResult" data-value="${key}:${row.id}">${platform ? platformIcon(platform) : ''}<span>${h(label + ' · ' + (row.name || row.title))}</span></button>`;
+    }));
+  box.innerHTML = matches.join('') || empty('没有匹配的记录');
+}
+
+function download(name, content, type) {
+  const url = URL.createObjectURL(new Blob([content], { type }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 3000);
+}
+
+function exportData(key) {
+  if (key === 'json') return download('新媒体运营工作台-' + currentDate() + '.json', JSON.stringify(data, null, 2), 'application/json');
+  if (!Object.hasOwn(exportNames, key)) return;
+  const records = data[key];
+  const fields = [...new Set(records.flatMap(Object.keys))];
+  const csvCell = value => {
+    let text = String(value ?? '');
+    if (typeof value === 'string' && /^[=+\-@\t\r]/.test(text)) text = "'" + text;
+    return '"' + text.replaceAll('"', '""') + '"';
+  };
+  const lines = [fields.map(csvCell), ...records.map(row => fields.map(field => csvCell(row[field])))];
+  download(exportNames[key] + '-' + currentDate() + '.csv', '\uFEFF' + lines.map(line => line.join(',')).join('\r\n'), 'text/csv;charset=utf-8');
+}
+
+function openProfilePanel(title, content) {
+  const dialog = $('editor');
+  dialog.innerHTML = `<section class="account-menu" aria-label="${title}">
+    <header class="account-menu-header"><h2>${title}</h2>${button('关闭', 'close')}</header>${content}</section>`;
+  dialog.showModal();
+  return dialog;
+}
+
+function showProfileInfo() {
+  const name = teamUser?.name || operator;
+  openProfilePanel('个人信息', `
+    <div class="account-menu-identity"><span class="avatar" aria-hidden="true">${h(Array.from(name)[0])}</span>
+      <div><strong>${h(name)}</strong>${teamUser ? `<p class="account-menu-email">${h(teamUser.email)}</p>` : ''}</div>
+      ${teamUser ? `<span class="account-menu-role">${teamUser.role === 'owner' ? '团队管理员' : '团队成员'}</span>` : ''}
+    </div>`);
+}
+
+async function leaveWorkspace() {
+  try { await teamRequest('logout', {}); }
+  catch (error) { status(error.message, true); return; }
+  teamSessions?.postMessage('changed');
+  history.replaceState(null, '', '/');
+  location.reload();
+}
+
+function setupProfileDropdown() {
+  const dropdown = document.createElement('nav');
+  dropdown.id = 'profile-dropdown';
+  dropdown.className = 'profile-dropdown';
+  dropdown.setAttribute('aria-label', '账户菜单');
+  dropdown.hidden = true;
+  const items = [['个人信息', showProfileInfo], ['设置', showProfileSettings], ['退出登录', leaveWorkspace]];
+  let active;
+  function close(restoreFocus = false) {
+    dropdown.hidden = true;
+    active?.setAttribute('aria-expanded', 'false');
+    if (restoreFocus) active?.focus();
+    active = null;
+  }
+  for (const [label, action] of items) {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.textContent = label;
+    if (action === leaveWorkspace) item.dataset.logout = '';
+    item.addEventListener('click', () => { close(true); action(); });
+    dropdown.append(item);
+  }
+  for (const id of ['profile', 'sidebar-profile']) {
+    const trigger = $(id);
+    const wrapper = document.createElement('div');
+    wrapper.className = 'profile-trigger';
+    trigger.before(wrapper);
+    wrapper.append(trigger);
+    trigger.setAttribute('aria-label', '账户菜单');
+    trigger.setAttribute('aria-controls', dropdown.id);
+    trigger.setAttribute('aria-expanded', 'false');
+    trigger.addEventListener('click', () => {
+      if (!data) return;
+      if (active === trigger) return close();
+      close();
+      active = trigger;
+      wrapper.append(dropdown);
+      dropdown.querySelector('[data-logout]').hidden = !teamUser;
+      dropdown.hidden = false;
+      trigger.setAttribute('aria-expanded', 'true');
+      dropdown.querySelector('button').focus();
+    });
+  }
+  document.addEventListener('click', event => {
+    if (active && !active.parentElement.contains(event.target)) close();
+  });
+  document.addEventListener('keydown', event => {
+    if (active && event.key === 'Escape') { event.preventDefault(); close(true); }
+  });
+}
+
+async function teamRequest(action, body) {
+  const response = await fetch('/api/team/' + action, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+  });
+  if (!response.ok) throw new Error(await response.text());
+  return response.json();
+}
+
+let accessCarousel;
+
+function startAccessCarousel(page) {
+  accessCarousel?.abort();
+  accessCarousel = new AbortController();
+  const { signal } = accessCarousel;
+  const photos = [...page.querySelectorAll('.access-photo')];
+  const dots = [...page.querySelectorAll('.access-dot')];
+  const motion = matchMedia('(prefers-reduced-motion: reduce)');
+  const decoded = photos.map(photo => photo.decode().then(() => true, () => false));
+  let active = 0;
+  let timer;
+  let selection = 0;
+
+  function schedule() {
+    clearTimeout(timer);
+    if (!document.hidden && !motion.matches && page.isConnected) {
+      timer = setTimeout(() => select((active + 1) % photos.length), 7000);
+    }
+  }
+
+  async function select(index) {
+    const request = ++selection;
+    clearTimeout(timer);
+    const ready = await decoded[index];
+    if (signal.aborted || request !== selection) return;
+    if (ready && index !== active) {
+      photos.forEach((photo, i) => photo.classList.toggle('is-active', i === index));
+      dots.forEach((dot, i) => dot.setAttribute('aria-pressed', String(i === index)));
+      const drift = photos[index].getAnimations().find(animation => animation.animationName === 'access-drift');
+      if (drift) drift.currentTime = 0;
+      active = index;
+    }
+    schedule();
+  }
+
+  function syncVisibility() {
+    page.classList.toggle('access-paused', document.hidden);
+    schedule();
+  }
+
+  dots.forEach((dot, index) => dot.addEventListener('click', () => select(index), { signal }));
+  document.addEventListener('visibilitychange', syncVisibility, { signal });
+  motion.addEventListener('change', syncVisibility, { signal });
+  signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
+  syncVisibility();
+}
+
+function renderAccessPage(title, content) {
+  document.body.classList.add('team-signed-out');
+  const logo = document.querySelector('.brand-night')?.getAttribute('src');
+  const features = [
+    ['AI Creation', 'Script · Voice · Visuals · Edit', 'M13 2 4 14h7l-1 8 10-12h-7z'],
+    ['Workflow Automation', 'From topic to publish', 'm12 3 9 5-9 5-9-5z M3 12l9 5 9-5 M3 16l9 5 9-5'],
+    ['Multi-Platform', 'YouTube · TikTok · Reels', 'M4 20v-6h3v6z M10 20V9h3v11z M16 20V4h3v16z']
+  ];
+  $('main').innerHTML = `<div class="team-access">
+    <div class="access-backdrop" aria-hidden="true">
+      <img class="access-photo access-landscape is-active" src="/assets/orin-login-landscape-v2.webp" alt="" fetchpriority="high">
+      <img class="access-photo access-creator" src="/assets/orin-login-creator-v1.webp" alt="" fetchpriority="low">
+    </div>
+    <section class="team-access-intro" aria-label="ORIN">
+      ${logo ? `<img class="access-logo" src="${h(logo)}" alt="ORIN">` : '<strong class="access-wordmark">ORIN</strong>'}
+      <div class="access-story" lang="en">
+        <h1>Create Videos<br>Smarter, Faster</h1>
+        <p>From idea to published video — all in one place.</p>
+        <ul class="access-features">${features.map(([name, description, icon]) => `<li>
+          <span class="access-feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="${icon}"></path></svg></span>
+          <div><strong>${name}</strong><span>${description}</span></div></li>`).join('')}</ul>
+      </div>
+    </section>
+    <section class="team-login" aria-labelledby="team-login-title">
+      <div class="team-login-content">
+        <img class="access-panel-logo" src="/assets/orin-login-logo.webp" alt="ORIN" width="166" height="52">
+        <h2 id="team-login-title">${title}</h2>${content}
+      </div>
+    </section>
+    <div class="access-dots" role="group" aria-label="登录背景">
+      <button type="button" class="access-dot" aria-label="雪山风光" aria-pressed="true"></button>
+      <button type="button" class="access-dot" aria-label="创作者工作室" aria-pressed="false"></button>
+    </div>
+  </div>`;
+  startAccessCarousel($('main').querySelector('.team-access'));
+  ORIN_I18N.apply($('main'));
+}
+
+function expireTeamSession() {
+  if (!teamUser) return;
+  teamUser = null;
+  data = undefined;
+  etag = undefined;
+  document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close());
+  status('');
+  teamLogin(true);
+}
+
+function teamLogin(expired = false) {
+  const invitation = localSignup ? null : new URLSearchParams(location.hash.slice(1)).get('invite');
+  const registering = localSignup ? location.hash === '#register' : Boolean(invitation);
+  const lead = expired ? '登录已过期，请重新登录。' : registering
+    ? (localSignup ? '输入邮箱并设置密码，创建本机账号。' : '使用邀请指定的邮箱，设置你自己的密码。')
+    : '一站式视频创作与运营平台';
+  renderAccessPage(registering ? '注册 ORIN 账号' : '欢迎登录 ORIN',
+    `<p>${lead}</p>
+    <form><label class="login-language">Language / 语言 <select class="login-language-select"><option value="en"${ORIN_I18N.language === 'en' ? ' selected' : ''}>English</option><option value="zh-CN"${ORIN_I18N.language === 'zh-CN' ? ' selected' : ''}>简体中文</option></select></label>
+      ${registering ? '<label>姓名<input name="name" autocomplete="name" required maxlength="40"></label>' : ''}
+      <label>邮箱<input name="email" type="email" autocomplete="username" placeholder="name@example.com" required maxlength="254"></label>
+      <label>密码<input name="password" type="password" autocomplete="${registering ? 'new-password' : 'current-password'}"${registering ? ' placeholder="至少 12 位"' : ''} required minlength="12" maxlength="128"></label>
+      <p class="form-error" role="alert" hidden></p>
+      <button class="primary">${registering ? '注册并进入工作台' : '登录并进入工作台'}</button>
+    </form>
+    ${registering ? '<a class="team-login-help" href="/">已有账号，返回登录</a>'
+      : localSignup ? '<a class="team-login-help" href="#register">没有账号？立即注册</a>' : '<p class="team-login-help">第一次加入？请打开管理员发给你的邀请链接完成注册。</p>'}`);
+  $('main').querySelector('form').addEventListener('submit', async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const submit = form.querySelector('button');
+    const error = form.querySelector('.form-error');
+    submit.disabled = true;
+    error.hidden = true;
+    try {
+      const action = registering ? (localSignup ? 'register' : 'accept') : 'login';
+      await teamRequest(action, { ...Object.fromEntries(new FormData(form)), ...(invitation ? { token: invitation } : {}) });
+      if (registering) history.replaceState(null, '', '/');
+      teamSessions?.postMessage('changed');
+      location.reload();
+    } catch (problem) {
+      error.textContent = problem.message;
+      error.hidden = false;
+      submit.disabled = false;
+    }
+  });
+  $('main').querySelector('.login-language-select').addEventListener('change', event => { ORIN_I18N.set(event.target.value); teamLogin(expired); });
+}
+
+function showProfileSettings() {
+  const dialog = openProfilePanel('设置', `
+    <section class="account-menu-section"><h3>外观</h3><div class="row"><button type="button" class="account-mode-button"></button><div id="profile-themes" class="row" role="group" aria-label="界面颜色"></div></div></section>
+    ${!localSignup && teamUser?.role === 'owner' ? `<details class="account-menu-section"><summary>邀请成员</summary>
+      <form class="team-invite">
+        <div class="account-menu-form"><label>成员邮箱<input type="email" name="email" required maxlength="254" autocomplete="off" placeholder="name@example.com"></label>
+        <button class="primary">生成邀请链接</button></div>
+        <p class="form-error" role="alert" hidden></p>
+        <div class="team-invite-link" hidden>
+          <p>链接绑定指定邮箱，可使用一次，72 小时内有效。</p>
+          <div class="account-menu-form"><label>邀请链接<input type="text" readonly></label>
+          <button type="button" class="team-copy-invite">复制链接</button></div>
+          <p class="team-copy-status" role="status"></p>
+        </div>
+      </form></details>` : ''}`);
+  const modeButton = dialog.querySelector('.account-mode-button');
+  const updateModeButton = () => { modeButton.textContent = mode === 'night' ? '切到日间模式' : '切到夜间模式'; };
+  modeButton.addEventListener('click', () => { applyMode(mode === 'night' ? 'day' : 'night'); updateModeButton(); });
+  updateModeButton();
+  applyTheme();
+  async function run(button, action, body, error, done) {
+    button.disabled = true;
+    error.hidden = true;
+    try { done(await teamRequest(action, body)); }
+    catch (problem) { error.textContent = problem.message; error.hidden = false; }
+    finally { button.disabled = false; }
+  }
+  dialog.querySelector('.team-invite')?.addEventListener('submit', event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const output = form.querySelector('.team-invite-link');
+    output.hidden = true;
+    output.querySelector('.team-copy-status').textContent = '';
+    run(form.querySelector('button'), 'invite', Object.fromEntries(new FormData(form)), form.querySelector('.form-error'), result => {
+      output.hidden = false;
+      const link = output.querySelector('input');
+      link.value = result.url;
+      output.querySelector('.team-copy-invite').focus();
+    });
+  });
+  dialog.querySelector('.team-copy-invite')?.addEventListener('click', async () => {
+    const link = dialog.querySelector('.team-invite-link input');
+    const feedback = dialog.querySelector('.team-copy-status');
+    try {
+      await navigator.clipboard.writeText(link.value);
+      feedback.textContent = '已复制，可以发给受邀成员。';
+    } catch {
+      link.select();
+      feedback.textContent = '链接已选中，可手动复制。';
+    }
+  });
+}
+
+Object.assign(actions, {
+  nav: target => navigate(target), close: () => $('editor').close(), theme: key => {
+    if (!Object.hasOwn(themes, key)) return;
+    theme = key;
+    localStorage.setItem('wb-theme', key);
+    applyTheme();
+  },
+  scope: value => { scope = value; resetIncompatibleFilters(); render(); },
+  days: value => { days = Number(value); render(); },
+  searchResult: value => {
+    const [key, id] = value.split(':');
+    if (key === 'accounts') return actions.accountDetail(id);
+    if (key === 'videos') return actions.videoDetail(id);
+    return actions.edit(value);
+  },
+  export: exportData, import: () => $('import-file').click()
+});
+
+$('dismiss-status').addEventListener('click', () => status(''));
+document.addEventListener('click', event => {
+  const target = event.target.closest('[data-action]');
+  if (target && data && Object.hasOwn(actions, target.dataset.action)) {
+    if (target.closest('.export-menu')) target.closest('details').open = false;
+    if (target.closest('#search-results')) $('search-results').hidden = true;
+    Promise.resolve().then(() => actions[target.dataset.action](target.dataset.value, target)).catch(showActionError);
+  }
+  if (!event.target.closest('.search')) $('search-results').hidden = true;
+  if (!event.target.closest('.export')) document.querySelector('.export')?.removeAttribute('open');
+});
+document.addEventListener('change', event => {
+  const key = event.target.dataset.change;
+  if (key && data && Object.hasOwn(actions, key)) Promise.resolve().then(() => actions[key](event.target.value, event.target)).catch(showActionError);
+});
+$('search').addEventListener('input', search);
+$('search').addEventListener('focus', search);
+$('search').addEventListener('keydown', event => {
+  if (event.key === 'Escape') $('search-results').hidden = true;
+  if ($('search-results').hidden) return;
+  const first = $('search-results').querySelector('button');
+  if (event.key === 'ArrowDown' && first) { event.preventDefault(); first.focus(); }
+  if (event.key === 'Enter' && first) { event.preventDefault(); first.click(); }
+});
+$('search-results').addEventListener('keydown', event => {
+  const direction = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+  if (!direction && event.key !== 'Escape') return;
+  event.preventDefault();
+  const buttons = Array.from($('search-results').querySelectorAll('button'));
+  const target = direction && buttons[buttons.indexOf(document.activeElement) + direction];
+  if (target) target.focus();
+  else { $('search').focus(); if (!direction) $('search-results').hidden = true; }
+});
+function openNotifications() {
+  if (!data) return;
+  const tasks = todayTasks().sort((a, b) => a.date.localeCompare(b.date));
+  const today = currentDate();
+  const dialog = $('notifications-dialog');
+  dialog.innerHTML = `<header class="notifications-header"><div><h2 id="notifications-title">消息提醒</h2><p>${tasks.length ? `有 ${tasks.length} 件待处理事项` : '目前没有待处理事项'}</p></div><button type="button" class="notifications-close" aria-label="关闭消息提醒">×</button></header>
+    ${tasks.length ? `<ul class="notifications-list">${tasks.map(task => `<li><span class="notification-indicator" aria-hidden="true"></span><div><strong>${h(task.title)}</strong><p>${h(task.date)} · ${h(task.date < today ? '已逾期' : '今日待办')}${task.account_id ? ' · ' + h(accountName(task.account_id)) : ''}</p></div></li>`).join('')}</ul>` : '<p class="notifications-empty">新的待办消息会显示在这里。</p>'}`;
+  dialog.querySelector('.notifications-close').addEventListener('click', () => dialog.close());
+  dialog.showModal();
+}
+$('mode-toggle').addEventListener('click', () => applyMode(mode === 'night' ? 'day' : 'night'));
+$('notifications').addEventListener('click', openNotifications);
+setupProfileDropdown();
+$('import-file').addEventListener('change', async event => {
+  const file = event.target.files[0];
+  event.target.value = '';
+  if (!file) return;
+  try {
+    const snapshot = normalize(JSON.parse((await file.text()).replace(/^\uFEFF/, '')), true);
+    if (!confirm(teamMode ? '导入会替换你自己的运营数据，并保留团队素材。确认导入？' : '导入会替换新版当前的数据。确认导入这份 JSON 备份？')) return;
+    if (teamMode) snapshot.materials = data.materials;
+    await persist(() => snapshot);
+    status('已导入本地数据。');
+  } catch (error) { status(error.message, true); }
+});
+
+window.addEventListener('DOMContentLoaded', async () => {
+  document.body.classList.add('session-loading');
+  applyTheme();
+  try {
+    const session = await fetch('/api/session');
+    if (session.ok) {
+      ({ team: teamMode, user: teamUser, localSignup = false } = await session.json());
+      if (teamMode && 'BroadcastChannel' in window) {
+        teamSessions = new BroadcastChannel('workbench-team-session');
+        teamSessions.addEventListener('message', event => { if (teamUser && event.data === 'changed') location.reload(); });
+      }
+      if (teamMode && !teamUser) return teamLogin();
+    } else if (session.status !== 404) {
+      throw new Error(await session.text());
+    }
+    const response = await fetch('/api/data');
+    if (response.status === 401 && teamMode) return teamLogin();
+    if (!response.ok) throw new Error(await response.text());
+    const snapshot = normalize(await response.json());
+    const target = location.hash.slice(1);
+    if (!teamMode && /^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(snapshot.settings.localLoginUrl || '')) {
+      const login = new URL('/', snapshot.settings.localLoginUrl);
+      if (login.origin !== location.origin) {
+        if (Object.hasOwn(routes, target)) login.hash = target;
+        document.body.classList.add('team-signed-out');
+        location.replace(login.href);
+        return;
+      }
+    }
+    if (!teamMode && snapshot.settings.teamLoginUrl) {
+      const configured = safeUrl(snapshot.settings.teamLoginUrl);
+      if (!configured.startsWith('https:')) throw new Error('ORIN 登录网址不可用。');
+      const login = new URL('/', configured);
+      if (Object.hasOwn(routes, target)) login.hash = target;
+      document.body.classList.add('team-signed-out');
+      location.replace(login.href);
+      return;
+    }
+    etag = response.headers.get('ETag');
+    data = snapshot;
+    ORIN_I18N.init(snapshot);
+    navigate(Object.hasOwn(routes, target) ? target : defaultRoute, true);
+    const oauth = new URLSearchParams(location.search);
+    const oauthResult = oauth.get('yt');
+    if (oauthResult === 'confirm') {
+      history.replaceState(null, '', location.pathname + location.hash);
+      await confirmNewYoutube(oauth.get('ytConfirm')).catch(error => status(error.message, true));
+    } else if (oauthResult === 'connected' || oauthResult === 'cancelled') {
+      history.replaceState(null, '', location.pathname + location.hash);
+      status(oauthResult === 'connected' ? 'YouTube 频道授权已保存。' : 'YouTube 授权已取消。');
+    }
+  } catch (error) {
+    console.error('工作台启动失败', error);
+    const main = $('main');
+    main.innerHTML = heading('无法打开工作台', '请确认工作台服务正常运行，再重新加载。', '<button type="button" class="primary" id="retry-workbench">重新加载</button>');
+    $('retry-workbench').addEventListener('click', () => location.reload());
+  } finally { document.body.classList.remove('session-loading'); }
+});
+window.addEventListener('popstate', () => {
+  if (data) navigate(Object.hasOwn(routes, location.hash.slice(1)) ? location.hash.slice(1) : defaultRoute, true);
+});
+window.addEventListener('hashchange', () => {
+  if (teamMode && !teamUser) teamLogin();
+});
