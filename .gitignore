@@ -10,3 +10,11 @@ local/
 *.sqlite3-*
 *.oauth.json
 client_secret*.json
+.video-tools/
+workbench-local/.team-private/
+workbench-local/.video-private/
+workbench-local/data.json
+workbench-local/data.json.*
+workbench-local/video-output/
+!workbench-local/style-demos/slideshow.mp4
+!workbench-local/style-demos/whiteboard-basic.mp4

@@ -1,0 +1,12 @@
+/.video-private/
+/video-output/
+/.team-private/
+/.env
+/data.json
+/data.json.*
+/_backup/
+/_voice_preview_tmp/
+/_audit*.txt
+/_preview*.html
+/_verify*.html
+/new-entries.json
