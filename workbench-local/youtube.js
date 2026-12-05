@@ -6,19 +6,25 @@ const { createReadStream } = require('node:fs');
 const { createHash, randomBytes } = require('node:crypto');
 
 const authScope = 'https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly';
+const analyticsScope = 'https://www.googleapis.com/auth/youtube.readonly https://www.googleapis.com/auth/yt-analytics.readonly';
 const api = 'https://www.googleapis.com';
 const tokenEndpoint = 'https://oauth2.googleapis.com/token';
 const error = (message, uncertain = false) => Object.assign(new Error(message), { status: 400, uncertain });
 const read = async file => JSON.parse(await fs.readFile(file, 'utf8'));
 const tokenFile = (dir, id) => path.join(dir, 'youtube-' + id + '.json');
 const operationsTokenFile = (dir, id) => path.join(dir, 'youtube-ops-' + id + '.json');
+const analyticsTokenFile = (dir, id) => path.join(dir, 'youtube-analytics-' + id + '.json');
 const webClientFile = () => path.resolve(process.env.WORKBENCH_YOUTUBE_WEB_CLIENT ||
   path.join(__dirname, '.video-private', 'youtube-web-client.json'));
+const desktopClientFile = () => path.resolve(process.env.WORKBENCH_YOUTUBE_DESKTOP_CLIENT ||
+  path.join(__dirname, '.video-private', 'youtube-desktop-client.json'));
 const validClient = client => Boolean(client?.client_id && client?.client_secret);
 
 async function getClient(dir, clientId) {
   const desktop = await read(path.join(dir, 'client_secret.json')).then(config => config.installed, () => null);
   if (validClient(desktop) && (!clientId || desktop.client_id === clientId)) return desktop;
+  const localDesktop = await read(desktopClientFile()).then(config => config.installed, () => null);
+  if (validClient(localDesktop) && (!clientId || localDesktop.client_id === clientId)) return localDesktop;
   if (clientId) {
     const web = await read(webClientFile()).then(config => config.web, () => null);
     if (validClient(web) && web.client_id === clientId) return web;
@@ -207,9 +213,9 @@ async function readYoutubeOperations(privateDir, accountId, expectedChannel) {
       .catch(problem => { if (problem.code !== 'ENOENT') throw problem; return read(tokenFile(privateDir, accountId)); });
     if (!token.client_id) throw error('YouTube 授权缺少客户端身份');
     client = await getClient(privateDir, token.client_id);
-  } catch { throw error('此工作台账号尚无有效的 YouTube 只读授权'); }
-  if (!token.refresh_token || token.client_id !== client.client_id) throw error('YouTube 授权凭据不匹配，请重新授权');
-  if (token.channelId !== expectedChannel) throw error('授权频道与账号链接不一致');
+  } catch { throw Object.assign(error('此工作台账号尚无有效的 YouTube 只读授权'), { authorizationRequired: true }); }
+  if (!token.refresh_token || token.client_id !== client.client_id) throw Object.assign(error('YouTube 授权凭据不匹配，请重新授权'), { authorizationRequired: true });
+  if (token.channelId !== expectedChannel) throw Object.assign(error('授权频道与账号链接不一致'), { authorizationRequired: true });
   const auth = await tokenRequest({ client_id: client.client_id, client_secret: client.client_secret,
     refresh_token: token.refresh_token, grant_type: 'refresh_token' });
   const headers = { Authorization: 'Bearer ' + auth.access_token };
@@ -217,7 +223,8 @@ async function readYoutubeOperations(privateDir, accountId, expectedChannel) {
     const response = await fetch(api + '/youtube/v3/' + resource + '?' + new URLSearchParams(fields), {
       headers, redirect: 'error', signal: AbortSignal.timeout(15000)
     });
-    if (!response.ok) throw error('YouTube Data API 返回 HTTP ' + response.status + '，请核对只读权限及配额');
+    if (!response.ok) throw Object.assign(error('YouTube Data API 返回 HTTP ' + response.status + '，请核对只读权限及配额'),
+      { authorizationRequired: response.status === 401 });
     return response.json();
   }
   const { items } = await get('channels', { part: 'snippet,statistics,contentDetails', mine: 'true' });
@@ -257,11 +264,13 @@ function createYoutubeConnections(origin) {
 
   async function clientForOrigin() {
     const web = await read(webClientFile()).then(config => config.web, () => null);
-    if (!validClient(web)) throw connectionError(503, '部署端尚未配置 YouTube 网页 OAuth 客户端');
-    if (!web.redirect_uris?.includes(redirectUri)) {
-      throw connectionError(503, '部署端未登记当前网址的 Google OAuth 回调地址：' + redirectUri);
+    if (validClient(web) && web.redirect_uris?.includes(redirectUri)) return web;
+    if (/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)) {
+      const desktop = await read(desktopClientFile()).then(config => config.installed, () => null);
+      if (validClient(desktop)) return desktop;
     }
-    return web;
+    if (validClient(web)) throw connectionError(503, '部署端未登记当前网址的 Google OAuth 回调地址：' + redirectUri);
+    throw connectionError(503, '本机尚未配置 YouTube 桌面 OAuth 客户端；团队服务尚未配置网页 OAuth 客户端');
   }
 
   async function status(dir, id) {
@@ -273,13 +282,15 @@ function createYoutubeConnections(origin) {
     let reason = '';
     try { await clientForOrigin(); } catch (problem) { browserAvailable = false; reason = problem.message; }
     const connected = Boolean(token && await youtubeReady(dir, id));
-    return { connected, browserAvailable, reason,
+    const analytics = id && await read(analyticsTokenFile(dir, id)).catch(() => null);
+    return { connected, analyticsConnected: Boolean(analytics?.refresh_token && analytics.channelId === token?.channelId &&
+      analytics.scopes?.includes('https://www.googleapis.com/auth/yt-analytics.readonly')), browserAvailable, reason,
       channelId: channelIdFormat.test(token?.channelId || '') ? token.channelId : null,
       channelName: connected && typeof token.channelName === 'string' ? token.channelName : null };
   }
 
-  async function start({ memberId, account, dir, expectedChannel }) {
-    const web = await clientForOrigin();
+  async function start({ memberId, account, dir, expectedChannel, analytics = false }) {
+    const client = await clientForOrigin();
     const accountId = account?.id;
     const existing = await status(dir, accountId);
     const expected = String(expectedChannel || existing.channelId || '').trim();
@@ -296,10 +307,11 @@ function createYoutubeConnections(origin) {
     }
     const verifier = randomBytes(42).toString('base64url');
     const state = randomBytes(24).toString('base64url');
-    pending.set(state, { memberId, accountId, expected, verifier, expires: now + lifetime });
+    if (analytics && (!accountId || !existing.connected || !existing.channelId)) throw connectionError(409, '请先连接对应的 YouTube 频道');
+    pending.set(state, { memberId, accountId, expected, verifier, analytics, clientId: client.client_id, expires: now + lifetime });
     const url = new URL('https://accounts.google.com/o/oauth2/v2/auth');
-    url.search = new URLSearchParams({ client_id: web.client_id, redirect_uri: redirectUri, response_type: 'code',
-      scope: authScope, state, access_type: 'offline', prompt: 'select_account consent',
+    url.search = new URLSearchParams({ client_id: client.client_id, redirect_uri: redirectUri, response_type: 'code',
+      scope: analytics ? analyticsScope : authScope, state, access_type: 'offline', prompt: 'select_account consent',
       code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256' }).toString();
     return { url: url.href };
   }
@@ -313,16 +325,30 @@ function createYoutubeConnections(origin) {
     pending.delete(state);
     const code = params.get('code');
     if (params.get('error') || !code) return { accountId: draft.accountId, result: 'cancelled' };
-    const web = await clientForOrigin();
-    const tokens = await tokenRequest({ client_id: web.client_id, client_secret: web.client_secret,
+    const client = await getClient(dir, draft.clientId);
+    const tokens = await tokenRequest({ client_id: client.client_id, client_secret: client.client_secret,
       code, code_verifier: draft.verifier, redirect_uri: redirectUri, grant_type: 'authorization_code' });
     const scopes = new Set(String(tokens.scope || '').split(/\s+/));
-    if (!tokens.access_token || !tokens.refresh_token || !authScope.split(' ').every(scope => scopes.has(scope))) {
-      throw connectionError(400, 'Google 未授予可续期的 YouTube 上传及只读权限');
+    const requiredScopes = draft.analytics ? analyticsScope : authScope;
+    if (!tokens.access_token || !tokens.refresh_token || !requiredScopes.split(' ').every(scope => scopes.has(scope))) {
+      throw connectionError(400, 'Google 未授予所需的可续期 YouTube 权限');
     }
     const channel = await channelFor(tokens.access_token, true);
     if (!channelIdFormat.test(channel.id) || (draft.expected && draft.expected !== channel.id)) {
       throw connectionError(409, '所选 Google 频道与当前 ORIN 账号不匹配');
+    }
+    if (draft.analytics) {
+      const account = await getAccount(draft.accountId);
+      if (account.declaredChannel !== channel.id) throw connectionError(409, 'Analytics 授权频道与账号绑定不一致');
+      const target = analyticsTokenFile(dir, draft.accountId);
+      const temporary = target + '.' + randomBytes(12).toString('hex') + '.tmp';
+      await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+      try {
+        await fs.writeFile(temporary, JSON.stringify({ refresh_token: tokens.refresh_token, client_id: client.client_id,
+          channelId: channel.id, scopes: [...scopes] }), { flag: 'wx', mode: 0o600 });
+        await fs.rename(temporary, target);
+      } finally { await fs.rm(temporary, { force: true }); }
+      return { accountId: draft.accountId, result: 'analytics-connected' };
     }
     const thumbnail = channel.snippet?.thumbnails?.default?.url;
     const subscribers = channel.statistics?.subscriberCount;
@@ -333,7 +359,7 @@ function createYoutubeConnections(origin) {
       followers: !channel.statistics?.hiddenSubscriberCount && /^\d+$/.test(subscribers ?? '') &&
         Number.isSafeInteger(Number(subscribers)) ? Number(subscribers) : null };
     const entry = { memberId, profile, expires: Date.now() + lifetime,
-      credential: { refresh_token: tokens.refresh_token, client_id: web.client_id, channelId: profile.id, channelName: profile.name } };
+      credential: { refresh_token: tokens.refresh_token, client_id: client.client_id, channelId: profile.id, channelName: profile.name } };
     if (!draft.accountId) {
       const confirmation = randomBytes(24).toString('base64url');
       confirmations.set(confirmation, entry);
@@ -422,11 +448,26 @@ function createYoutubeConnections(origin) {
       } catch { revoked = false; }
     }
     await fs.rm(target, { force: true });
+    await fs.rm(analyticsTokenFile(dir, account.id), { force: true });
     return { accountId: account.id, result: 'disconnected', revoked };
   }
 
   return { status, start, finish, confirm, disconnect };
 }
 
+async function analyticsCredentials(dir, id, expectedChannel) {
+  let token;
+  try { token = await read(analyticsTokenFile(dir, id)); }
+  catch { throw Object.assign(error('Analytics 尚未授权'), { authorizationRequired: true }); }
+  if (token.channelId !== expectedChannel || !token.scopes?.includes('https://www.googleapis.com/auth/yt-analytics.readonly'))
+    throw Object.assign(error('Analytics 授权与当前频道不匹配'), { authorizationRequired: true });
+  const client = await getClient(dir, token.client_id);
+  const auth = await tokenRequest({ client_id: client.client_id, client_secret: client.client_secret,
+    refresh_token: token.refresh_token, grant_type: 'refresh_token' });
+  const channel = await channelFor(auth.access_token);
+  if (channel.id !== expectedChannel) throw Object.assign(error('Analytics 授权频道已变化'), { authorizationRequired: true });
+  return auth.access_token;
+}
+
 module.exports = { youtubeReady, uploadYoutube, readYoutubeOperations, readYoutubeUpload, checkNativePublishTime, youtubeUploadStatus,
-  createYoutubeConnections, connectionCallback };
+  createYoutubeConnections, connectionCallback, analyticsCredentials };

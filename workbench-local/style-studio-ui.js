@@ -7,16 +7,19 @@ let styleStudioDraft = null;
 let styleStudioPreviewId = '';
 let styleStudioAnalysisId = '';
 let styleStudioAssetId = '';
+let styleStudioReplaceAssetId = '';
 let styleStudioTab = 'preview';
 let styleStudioMessages = [];
 let styleStudioBusy = false;
 let styleStudioTimer = null;
 let styleStudioTopic = '';
 let styleStudioModel = 'auto';
+let styleStudioShowAllAssets = false;
 
-async function studioRequest(path, body, raw = false) {
+async function studioRequest(path, body, raw = false, replaceAssetId = '') {
   const response = await fetch('/api/style/' + path, { method: body === undefined ? 'GET' : 'POST',
-    headers: body === undefined ? {} : { 'Content-Type': raw ? body.type : 'application/json' },
+    headers: body === undefined ? {} : { 'Content-Type': raw ? body.type : 'application/json',
+      ...(raw ? { 'X-Asset-Name': encodeURIComponent(body.name || ''), ...(replaceAssetId ? { 'X-Replace-Asset-Id': replaceAssetId } : {}) } : {}) },
     body: body === undefined ? undefined : raw ? body : JSON.stringify(body) });
   if (!response.ok) throw new Error(await response.text());
   return response.json();
@@ -41,8 +44,8 @@ const studioVideo = id => id ? `<video controls preload="metadata" playsinline s
 function studioCards() {
   const modules = [['slideshow','动态图文解说','图文、配音、字幕','slideshow'],
     ['whiteboard_handwrite','白板讲解','可选分区展示或持笔书写','whiteboard-handwrite'],
-    ['stickman_story','火柴人动作故事','逐帧动作与原创旁白','stickman-story'],
-    ['pet_cartoon','二维宠物动作','固定角色配色与逐帧动作','pet-cartoon']];
+    ['stickman_story','基础火柴人动作','简单姿势切换与原创旁白','stickman-story'],
+    ['pet_cartoon','基础二维宠物动作','几何角色与简单动作','pet-cartoon']];
   return modules.map(([key, name, note, slug]) => `<article class="studio-card"><div class="studio-card-art ${key}"><video controls muted playsinline preload="metadata" poster="/style-demos/${slug}.jpg" src="/style-demos/${slug}.mp4"></video></div>
     <h3>${name}</h3><p>${note}</p>${button('使用此风格','studioUseModule',key,'primary')}</article>`).join('');
 }
@@ -63,35 +66,93 @@ function studioConfigPanel(config, current) {
     <label>配音<select data-change="studioConfig" data-id="voice">${Object.entries(studioVoices).map(([id,label]) => `<option value="${h(id)}"${(studioVoiceAliases[config?.voice] || config?.voice) === id ? ' selected' : ''}>${h(label)}</option>`).join('')}</select></label>
     <label>账号绑定<select data-change="studioAccount"><option value="">不绑定</option>${data.accounts.map(a => `<option value="${a.id}"${current?.accountId === a.id ? ' selected' : ''}>${h(a.name)}</option>`).join('')}</select></label></div>`;
 }
+function studioReferences() {
+  const references = [...(styleStudioState?.assets || [])].reverse();
+  const visible = styleStudioShowAllAssets ? references : references.slice(0, 6);
+  const cards = visible.map(asset => {
+    const title = asset.name || `${asset.kind === 'video' ? '参考视频' : asset.kind === 'link' ? '视频链接' : '参考图片'} · ${asset.createdAt?.slice(0,10) || '未标注日期'}`;
+    const analyzed = styleStudioState?.analyses?.some(x => x.assetId === asset.id);
+    const linkAnalysisAvailable = asset.kind === 'link' && styleStudioState?.ai?.gemini?.youtubeUrlAnalysisAvailable &&
+      /^https:\/\/(?:www\.|m\.)?(?:youtube\.com\/|youtu\.be\/)/i.test(asset.sourceUrl || '');
+    const media = asset.kind === 'link' ? `<div class="studio-reference-link">视频链接已保存<br><small>视频文件待补充</small></div>` : asset.kind === 'video'
+      ? `<video controls preload="metadata" playsinline src="/api/style/asset/${h(asset.id)}"></video>`
+      : `<img src="/api/style/asset/${h(asset.id)}" alt="${h(title)}" loading="lazy">`;
+    const details = asset.kind === 'link' ? `<p class="studio-limit">${h(asset.importError || '尚未获取到视频文件')}${analyzed ? ' · 已做模型分析，尚无本地逐帧证据' : ''}</p><p><a href="${h(asset.sourceUrl)}" target="_blank" rel="noopener noreferrer">查看原链接</a></p>`
+      : `<p>${analyzed ? '已拆解' : '待拆解'} · ${asset.kind === 'video' ? '视频' : '图片'} · ${(asset.bytes / 1024 / 1024).toFixed(1)} MB</p>`;
+    const primary = asset.kind === 'link' ? `${linkAnalysisAvailable ? button('分析公开链接','studioUseReference',asset.id) : ''}${button('补充 MP4','studioAttachReference',asset.id,'primary')}${button('重试导入','studioRetryReference',asset.id)}`
+      : button('用于新风格','studioUseReference',asset.id,'primary');
+    return `<article class="studio-card studio-reference"><div class="studio-card-art studio-reference-art">${media}</div><h3 title="${h(title)}">${h(title)}</h3>${details}<div class="studio-card-actions">${primary}${button('改名','studioAssetMutate','rename|'+asset.id)}${button('删除','studioAssetMutate','delete|'+asset.id)}</div></article>`;
+  }).join('');
+  return `<div class="studio-section-head studio-reference-head"><div><h3>已参考</h3><span>${references.length} 个 · 仅显示建风格时导入的参考作品</span></div>${button('＋ 导入参考','homeImportStyleReference','','text-button')}</div>${references.length
+    ? `<div class="studio-card-grid">${cards}</div>${references.length > 6 ? button(styleStudioShowAllAssets ? '收起参考' : `查看全部 ${references.length} 个参考`,'studioToggleReferences') : ''}`
+    : '<p class="studio-empty">还没有参考作品。新建风格时可上传视频或图片，也可导入合法可访问的链接。</p>'}`;
+}
 function studioHome() {
   const saved = studioStyles();
   return `<section class="studio-home">${heading('风格工作室','用参考作品或一句想法建立可反复使用的视频风格。')}
     <section class="studio-lead"><div><span class="studio-eyebrow">ORIN STYLE STUDIO</span><h2>把你的创作习惯，变成可执行的制作规则</h2><p>从分析、样片到保存，结果都留在你的工作台。</p></div>${button('＋ 新建风格','studioNew','','primary')}</section>
-    <section class="studio-section"><div class="studio-section-head"><h2>已验证的制作风格</h2><span>选择风格，直接开始制作视频</span></div><div class="studio-card-grid">${studioCards()}</div></section>
+    <section class="studio-section"><div class="studio-section-head"><h2>内置制作形式</h2><span>这些样片仅验证生成链路，请先预览效果</span></div><div class="studio-card-grid">${studioCards()}</div></section>
     <section class="studio-section"><div class="studio-section-head"><h2>我的风格</h2><span>${saved.length} 个已保存</span></div>
-      ${saved.length ? `<div class="studio-card-grid">${saved.map(x => `<article class="studio-card studio-owned"><div class="studio-card-art ${h(x.config.module)}">${x.previewId ? studioVideo(x.previewId) : ''}</div><h3>${h(x.name)}${styleStudioState?.defaultId === x.id ? ' <small>默认</small>' : ''}</h3><p>${h(styleStudioState?.modules?.[x.config.module] || x.config.module)} · ${h(x.config.ratio)}${x.accountId ? ' · 已绑定账号' : ''}</p><div class="studio-card-actions">${button('使用此风格','studioUseSaved',x.id,'primary')}${button('编辑','studioOpen',x.id)}${button('复制','studioMutate','copy|'+x.id)}${button('设默认','studioMutate','default|'+x.id)}${button('删除','studioMutate','delete|'+x.id)}</div></article>`).join('')}</div>` : '<p class="studio-empty">还没有保存的风格。创建样片后即可保存并在首页复用。</p>'}</section></section>`;
+      ${saved.length ? `<div class="studio-card-grid">${saved.map(x => `<article class="studio-card studio-owned"><div class="studio-card-art ${h(x.config.module)}">${x.previewId ? studioVideo(x.previewId) : ''}</div><h3>${h(x.name)}${styleStudioState?.defaultId === x.id ? ' <small>默认</small>' : ''}</h3><p>${h(styleStudioState?.modules?.[x.config.module] || x.config.module)} · ${h(x.config.ratio)}${x.production?.referenceValidation === 'trial' ? ' · 参考试制，待对照验收' : ''}${x.accountId ? ' · 已绑定账号' : ''}</p><div class="studio-card-actions">${button('使用此风格','studioUseSaved',x.id,'primary')}${button('编辑','studioOpen',x.id)}${button('复制','studioMutate','copy|'+x.id)}${button('设默认','studioMutate','default|'+x.id)}${button('删除','studioMutate','delete|'+x.id)}</div></article>`).join('')}</div>` : '<p class="studio-empty">还没有保存的风格。创建样片后即可保存并在首页复用。</p>'}</section><section class="studio-section">${studioReferences()}</section></section>`;
 }
 function studioEdit() {
   const current = studioStyle(); const config = studioConfig(); const preview = studioPreview();
   const analysis = styleStudioState?.analyses?.find(x => x.id === styleStudioAnalysisId);
   const samples = analysis?.result?.sampleFrames || [];
-  return `<section class="studio-editor"><header class="studio-editor-head">${button('← 风格工作室','studioBack')}<div><h1>${h(current?.name || styleStudioDraft?.name || '新建风格')}</h1><p>分析参考 · 生成样片 · 调整并保存</p></div></header>
-  <div class="studio-columns"><aside class="studio-left"><h2>我的风格</h2><button class="studio-side-item${!styleStudioId ? ' active' : ''}" data-action="studioNew">＋ 新建风格</button>
-    ${studioStyles().map(x => `<button class="studio-side-item${styleStudioId === x.id ? ' active' : ''}" data-action="studioOpen" data-value="${h(x.id)}">${h(x.name)}<small>${h(x.config.ratio)} · ${h(styleStudioState?.modules?.[x.config.module] || x.config.module)}</small></button>`).join('')}
-    ${current?.history?.length ? `<h3>历史版本</h3>${current.history.slice(-4).reverse().map((v,i) => `<button class="studio-side-item" data-action="studioVersion" data-value="${i}">版本 ${current.history.length - i}<small>${h(v.updatedAt?.slice(0,10))}</small></button>`).join('')}` : ''}</aside>
+  return `<section class="studio-editor"><header class="studio-editor-head">${button('← 创建视频','studioBack')}${button('已参考','studioShowReferences')}<div><h1>${h(current?.name || styleStudioDraft?.name || '新建风格')}</h1><p>分析参考 · 生成样片 · 调整并保存</p></div>${current?.history?.length ? `<label class="studio-version-picker">历史版本<select data-change="studioVersion"><option value="">当前版本</option>${current.history.slice(-4).reverse().map((v,i) => `<option value="${i}">版本 ${current.history.length-i} · ${h(v.updatedAt?.slice(0,10))}</option>`).join('')}</select></label>` : ''}</header>
+  <div class="studio-columns">
     <section class="studio-chat"><div class="studio-chat-head"><h2>AI 创作助手</h2><div><select aria-label="免费 AI 模型" data-change="studioModel"><option value="auto">自动切换</option><option value="gemini"${styleStudioModel === 'gemini' ? ' selected' : ''}>Gemini</option>${styleStudioState?.ai?.groq?.configured ? `<option value="groq"${styleStudioModel === 'groq' ? ' selected' : ''}>Groq</option>` : ''}</select><span>${styleStudioBusy ? '正在调用后台工具' : ` 工作台今日上限余 ${styleStudioState?.ai?.gemini?.remaining ?? '—'} 次`}</span></div></div>
       <div class="studio-chat-log" aria-live="polite">${styleStudioMessages.length ? styleStudioMessages.map(m => `<div class="studio-message ${m.role}">${h(m.text)}</div>`).join('') : '<div class="studio-message assistant">上传参考视频或图片，或描述想要的画面。我会先分析，再生成一条可播放的样片。</div>'}</div>
-      <div class="studio-chat-compose"><textarea id="studio-message" rows="3" placeholder="例如：分析这个视频；做一条关于小习惯的样片；把背景改成浅蓝色…"></textarea><div class="studio-url-row"><input id="studio-url" type="url" placeholder="或粘贴视频网页链接（YouTube / B站 / 抖音等公开页面，需有使用权）">${button('导入链接','studioImportUrl')}</div><div class="studio-chat-tools"><button type="button" data-action="studioUpload">＋ 上传参考</button><span>${styleStudioAssetId ? '参考素材已上传' : 'MP4 / PNG / JPEG'}</span>${button(styleStudioBusy ? '处理中…' : '发送','studioSend','','primary')}</div><input id="studio-file" type="file" accept="video/mp4,image/png,image/jpeg" hidden></div>
+      <div class="studio-chat-compose"><textarea id="studio-message" rows="3" placeholder="例如：分析这个视频；做一条关于小习惯的样片；把背景改成浅蓝色…"></textarea><div class="studio-url-row"><input id="studio-url" type="url" placeholder="粘贴公开 MP4 直链或视频网页链接（需有使用权）">${button('导入链接','studioImportUrl')}</div><div class="studio-chat-tools"><button type="button" data-action="studioUpload">＋ 上传参考</button><span>${styleStudioAssetId ? '参考素材已上传' : 'MP4 / PNG / JPEG'}</span>${button(styleStudioBusy ? '处理中…' : '发送','studioSend','','primary')}</div><input id="studio-file" type="file" accept="video/mp4,image/png,image/jpeg" hidden></div>
     </section><section class="studio-right"><div class="studio-tabs">${[['preview','视频预览'],['analysis','视频拆解'],['plan','制作方案'],['config','风格配置']].map(([key,label]) => `<button data-action="studioTab" data-value="${key}"${styleStudioTab === key ? ' aria-current="page"' : ''}>${label}</button>`).join('')}</div>
       <div class="studio-stage">${styleStudioTab === 'preview' ? preview?.status === 'done' ? `${studioVideo(preview.id)}<p class="studio-result">${h(preview.title)} · ${Number(preview.duration).toFixed(1)} 秒 · 技术检查通过</p>` : `<div class="studio-placeholder"><span>▶</span><strong>${preview ? ({queued:'排队中',writing:'AI 正在撰稿',voicing:'正在配音',rendering:'正在合成',failed:'生成失败'}[preview.status] || preview.status) : '样片将在这里播放'}</strong>${preview?.error ? `<p>${h(preview.error)}</p>` : ''}</div>` :
-      styleStudioTab === 'analysis' ? analysis ? `<div class="studio-report"><h3>${h(analysis.result.findings.summary)}</h3><p>镜头：${analysis.result.shots.map(s => `${s.start}–${s.end} 秒`).join('、') || '静态图片'}</p><p>画面：${h(analysis.result.findings.visualStyle)}</p><p>人物与动作：${h(analysis.result.findings.peopleAndActions)}</p><p>声音：${h(analysis.result.findings.speechAndSubtitles)}</p><p>能力结论：${h(({direct:'可直接实现',composite:'需要组合制作能力',research_required:'需要研发或接入新技术',blocked:'当前条件下暂无法实现'})[analysis.result.capabilityAssessment?.status] || '待评估')}</p><p>实际可用：${h(analysis.result.matchedProduction?.label || '待匹配')}。${h(analysis.result.matchedProduction?.gap || '')}</p><p class="studio-limit">${h(Object.values(analysis.result.evidenceMap || {}).join('；') || '视频细节来自抽样关键帧和模型推断，请复核原片。')}</p>${samples.length ? `<div class="studio-thumbs">${samples.map(s => `<img src="/api/style/frame/${h(analysis.result.assetId || styleStudioAssetId)}/${h(s.name)}" alt="${s.time} 秒关键帧">`).join('')}</div>` : ''}</div>` : '<p class="studio-empty">上传参考作品并发送“分析这个视频”。</p>' :
-      styleStudioTab === 'plan' ? `<div class="studio-report"><h3>${h(styleStudioDraft?.name || current?.name || '尚未制定方案')}</h3><p>${h(styleStudioDraft?.explanation || '描述需求后，AI 会选择当前实际可用的制作形式。')}</p><p>执行状态：${h(({direct:'可直接执行',composite:'组合执行',research_required:'等待新技术验证',blocked:'当前阻止执行'})[styleStudioDraft?.productionPlan?.status] || '待确认')}</p><p>制作链路：${h((styleStudioDraft?.productionPlan?.stages || []).map(x => x.label).join(' → ') || styleStudioState?.modules?.[config?.module] || '待选择')}</p>${styleStudioDraft?.productionPlan?.missingCapabilities?.length ? `<p class="studio-limit">缺口：${h(styleStudioDraft.productionPlan.missingCapabilities.join('；'))}</p>` : ''}<p>画幅：${h(config?.ratio || '—')}</p><p>配音：${h(studioVoiceLabel(config?.voice))} · 字幕：画面内嵌</p><p>动画：${h(config?.animation || (config?.module === 'whiteboard_basic' ? '分区渐进展示' : '图文卡片轻动效'))}</p><p>创作规则：${h(config?.prompt || '—')}</p></div>` :
+      styleStudioTab === 'analysis' ? analysis ? `<div class="studio-report"><h3>${h(analysis.result.findings.summary)}</h3><p>镜头：${analysis.result.shots.map(s => `${s.start}–${s.end} 秒`).join('、') || '静态图片'}</p><p>画面：${h(analysis.result.findings.visualStyle)}</p><p>人物与动作：${h(analysis.result.findings.peopleAndActions)}</p><p>声音：${h(analysis.result.findings.speechAndSubtitles)}</p><p>能力结论：${analysis.result.trialPlan ? '可试制手写白板样片，参考效果待对照验收' : h(({direct:'可直接实现',composite:'需要组合制作能力',research_required:'需要研发或接入新技术',blocked:'当前条件下暂无法实现'})[analysis.result.capabilityAssessment?.status] || '待评估')}</p><p>实际可用：${h(analysis.result.matchedProduction?.label || '待匹配')}。${h(analysis.result.matchedProduction?.gap || '')}</p><p class="studio-limit">${h(Object.values(analysis.result.evidenceMap || {}).join('；') || '视频细节来自抽样关键帧和模型推断，请复核原片。')}</p>${samples.length ? `<div class="studio-thumbs">${samples.map(s => `<img src="/api/style/frame/${h(analysis.result.assetId || styleStudioAssetId)}/${h(s.name)}" alt="${s.time} 秒关键帧">`).join('')}</div>` : ''}</div>` : '<p class="studio-empty">上传参考作品并发送“分析这个视频”。</p>' :
+      styleStudioTab === 'plan' ? `<div class="studio-report"><h3>${h(styleStudioDraft?.name || current?.name || '尚未制定方案')}</h3><p>${h(styleStudioDraft?.explanation || '描述需求后，AI 会选择当前实际可用的制作形式。')}</p><p>执行状态：${styleStudioDraft?.productionPlan?.referenceValidation === 'trial' ? '可试制，尚未与原片逐帧验收' : h(({direct:'可直接执行',composite:'组合执行',research_required:'等待新技术验证',blocked:'当前阻止执行'})[styleStudioDraft?.productionPlan?.status] || '待确认')}</p><p>制作链路：${h((styleStudioDraft?.productionPlan?.stages || []).map(x => x.label).join(' → ') || styleStudioState?.modules?.[config?.module] || '待选择')}</p>${styleStudioDraft?.productionPlan?.missingCapabilities?.length ? `<p class="studio-limit">缺口：${h(styleStudioDraft.productionPlan.missingCapabilities.join('；'))}</p>` : ''}<p>画幅：${h(config?.ratio || '—')}</p><p>配音：${h(studioVoiceLabel(config?.voice))} · 字幕：画面内嵌</p><p>动画：${h(config?.animation || (config?.module === 'whiteboard_basic' ? '分区渐进展示' : '图文卡片轻动效'))}</p><p>创作规则：${h(config?.prompt || '—')}</p></div>` :
       studioConfigPanel(config, current)}</div>
       <div class="studio-stage-actions">${analysis ? button('按拆解生成方案','studioPlanFromAnalysis') : ''}${!config ? button('选择制作形式','studioChooseModule') : ''}<label>样片选题<input id="studio-topic" type="text" maxlength="300" value="${h(styleStudioTopic)}" placeholder="输入这条样片要讲的内容"></label>${button('生成样片','studioMakePreview','','primary')}${preview?.status === 'done' ? button('保存风格','studioSave') : ''}${current ? button('使用此风格','studioUseSaved',current.id) : ''}</div></section></div></section>`;
 }
 renderers.styleStudio = () => styleStudioView === 'home' ? studioHome() : studioEdit();
 
-actions.studioBack = () => { styleStudioView = 'home'; render(); };
+actions.studioBack = () => { homeStyleTab = 'mine'; navigate('create'); };
+actions.studioShowReferences = () => { styleStudioView = 'home'; render(); };
+actions.studioToggleReferences = () => { styleStudioShowAllAssets = !styleStudioShowAllAssets; render(); };
+actions.studioUseReference = id => {
+  const asset = styleStudioState?.assets?.find(x => x.id === id);
+  if (!asset) throw new Error('参考素材不存在');
+  if (asset.kind === 'link' && !styleStudioState?.ai?.gemini?.youtubeUrlAnalysisAvailable)
+    throw new Error('该链接尚未取得视频文件，请先补充 MP4 或重试导入');
+  if (route === 'create') { homeCapturePrompt(); navigate('styleStudio'); }
+  actions.studioNew();
+  styleStudioAssetId = id;
+  const analysis = [...(styleStudioState?.analyses || [])].reverse().find(x => x.assetId === id);
+  styleStudioAnalysisId = analysis?.id || '';
+  if (analysis?.result?.trialPlan && styleStudioState?.defaults?.whiteboard_handwrite) {
+    styleStudioDraft = { name:'手写白板试制', config:{...structuredClone(styleStudioState.defaults.whiteboard_handwrite),
+      ratio:analysis.result.trialPlan.suggestedRatio, accent:analysis.result.trialPlan.suggestedAccent,
+      pipeline:['whiteboard_handwrite']},
+      productionPlan:analysis.result.trialPlan, explanation:analysis.result.trialPlan.note };
+  }
+  styleStudioTab = analysis ? 'analysis' : 'preview';
+  styleStudioMessages.push({role:'assistant',text:analysis ? asset.kind === 'link'
+    ? analysis.result.trialPlan ? '已载入链接分析，可先生成手写白板试制样片并保存复用；参考效果仍需原片对照验收。'
+      : '已载入公开链接的模型分析。现有制作能力不匹配，不能按此参考生成样片。'
+    : '已载入参考作品和已有拆解。可直接生成制作方案，也可发送要求重新分析。'
+    : asset.kind === 'link' ? '已载入公开链接。发送“分析这个视频”后，匹配手写白板的参考可先试制样片。'
+    : '已载入参考作品。发送“分析这个视频”开始拆解。'});
+  render();
+};
+actions.studioAssetMutate = async value => {
+  const [action,assetId] = value.split('|');
+  const asset = styleStudioState?.assets?.find(x => x.id === assetId);
+  if (!asset) throw new Error('参考素材不存在');
+  if (action === 'delete' && !confirm('删除这个参考素材及其拆解结果？已保存风格使用的素材不能删除。')) return;
+  const name = action === 'rename' ? prompt('参考素材名称',asset.name || '') : '';
+  if (action === 'rename' && !name?.trim()) return;
+  await studioRequest('asset-mutate',{action,assetId,name});
+  if (action === 'delete' && styleStudioAssetId === assetId) { styleStudioAssetId = ''; styleStudioAnalysisId = ''; }
+  await loadStyleStudio(true);
+  render();
+};
 actions.studioNew = () => { styleStudioView = 'edit'; styleStudioId = ''; styleStudioDraft = null; styleStudioPreviewId = ''; styleStudioAnalysisId = ''; styleStudioAssetId = ''; styleStudioMessages = []; styleStudioTopic = ''; styleStudioTab = 'preview'; render(); };
 actions.studioOpen = id => { const x = studioStyles().find(s => s.id === id); if (!x) return; styleStudioView = 'edit'; styleStudioId = id; styleStudioDraft = { name:x.name, config:structuredClone(x.config), accountId:x.accountId, productionPlan:structuredClone(x.production?.capabilityPlan || null) }; styleStudioPreviewId = x.previewId; styleStudioAnalysisId = x.analysisId; styleStudioAssetId = x.config.sourceAssetId || styleStudioState?.analyses?.find(a => a.id === x.analysisId)?.assetId || ''; styleStudioMessages = []; styleStudioTab = 'preview'; render(); };
 actions.studioUseModule = key => { if (!styleStudioState?.defaults?.[key]) throw new Error('制作形式尚未通过验收'); useVideoStyle('preset:' + key); };
@@ -109,19 +170,38 @@ actions.studioPlanFromAnalysis = async () => {
     await loadStyleStudio(true);
   } finally { styleStudioBusy = false; render(); }
 };
-actions.studioUpload = () => $('studio-file')?.click();
+actions.studioUpload = () => { styleStudioReplaceAssetId = ''; $('studio-file')?.click(); };
+actions.studioAttachReference = id => {
+  if (!styleStudioState?.assets?.some(x => x.id === id && x.kind === 'link')) throw new Error('待补视频链接不存在');
+  if (route === 'create') { homeCapturePrompt(); navigate('styleStudio'); }
+  if (styleStudioView !== 'edit') actions.studioNew();
+  styleStudioReplaceAssetId = id;
+  render();
+  $('studio-file')?.click();
+};
+actions.studioRetryReference = async id => { const asset = styleStudioState?.assets?.find(x => x.id === id && x.kind === 'link');
+  if (!asset) throw new Error('待补视频链接不存在');
+  styleStudioBusy = true; render();
+  try { const result = await studioRequest('import-page',{url:asset.sourceUrl});
+    if (result.pending) status(result.importError + '；链接仍保存在「已参考」，可补充 MP4。', true);
+    else { styleStudioAssetId = result.id; status('视频已导入，可以开始拆解。'); }
+    await loadStyleStudio(true); }
+  finally { styleStudioBusy = false; render(); } };
 actions.studioImportUrl = async () => { const url = $('studio-url')?.value.trim(); if (!url) throw new Error('请输入视频网页链接或 MP4 直链');
   styleStudioBusy = true; try { const asset = /\.mp4(\?|$)/i.test(url)
     ? await studioRequest('import-url',{url}) : await studioRequest('import-page',{url});
-    styleStudioAssetId = asset.id;
-    styleStudioMessages.push({role:'assistant',text:'视频链接已导入。发送“分析这个视频”开始拆解。'}); await loadStyleStudio(true); }
+    if (asset.pending) styleStudioMessages.push({role:'assistant',text:'已保存视频链接，但尚未取得视频文件：'+asset.importError+'。公开 YouTube 链接可在「已参考」进行模型分析；需要逐帧核对时再补充 MP4。'});
+    else { styleStudioAssetId = asset.id; styleStudioMessages.push({role:'assistant',text:'视频文件已导入。发送“分析这个视频”开始拆解。'}); }
+    await loadStyleStudio(true); }
   finally { styleStudioBusy = false; render(); } };
 document.addEventListener('change', async event => {
   if (event.target.id !== 'studio-file') return;
   const file = event.target.files?.[0]; if (!file) return;
-  try { styleStudioBusy = true; render(); const asset = await studioRequest('upload', file, true); styleStudioAssetId = asset.id;
+  const replaceAssetId = styleStudioReplaceAssetId; styleStudioReplaceAssetId = '';
+  if (replaceAssetId && file.type !== 'video/mp4') { status('请为视频链接补充 MP4 文件', true); return; }
+  try { styleStudioBusy = true; render(); const asset = await studioRequest('upload', file, true, replaceAssetId); styleStudioAssetId = asset.id;
     styleStudioMessages.push({role:'assistant',text:'参考素材已保存。发送“分析这个视频”即可开始拆解。'}); await loadStyleStudio(true); }
-  catch (error) { status(error.message, true); } finally { styleStudioBusy = false; render(); }
+  catch (error) { status(error.message, true); } finally { event.target.value = ''; styleStudioBusy = false; render(); }
 });
 actions.studioSend = async () => {
   if (styleStudioBusy) return;
@@ -133,9 +213,17 @@ actions.studioSend = async () => {
       const result = await studioRequest('analyze',{assetId:styleStudioAssetId,description:message});
       styleStudioAnalysisId = result.id; styleStudioTab = 'analysis';
       const matched = result.matchedProduction;
-      const baseline = styleStudioState?.defaults?.[matched?.module];
-      if (baseline && !studioConfig()) styleStudioDraft = {name:matched.label,config:{...structuredClone(baseline),pipeline:result.capabilityAssessment?.pipeline || [baseline.module]},productionPlan:result.capabilityAssessment,explanation:'根据参考视频，已匹配当前可执行的'+matched.label+'。'+(matched.gap || '')};
-      styleStudioMessages.push({role:'assistant',text:'已完成参考素材拆解，共检测 '+result.shots.length+' 个镜头。已匹配'+(matched?.label || '可用形式')+'；在右侧填写样片选题，或点击“按拆解生成方案”细化规则。'+(matched?.gap || '')});
+      const trialPlan = result.trialPlan;
+      const baseline = styleStudioState?.defaults?.[trialPlan?.pipeline?.[0] || matched?.module];
+      if (baseline && (result.capabilityAssessment?.executable || trialPlan) && !studioConfig()) styleStudioDraft = {
+        name:trialPlan ? '手写白板试制' : matched.label,
+        config:{...structuredClone(baseline),...(trialPlan ? {ratio:trialPlan.suggestedRatio,accent:trialPlan.suggestedAccent} : {}),
+          pipeline:trialPlan?.pipeline || result.capabilityAssessment?.pipeline || [baseline.module]},
+        productionPlan:trialPlan || result.capabilityAssessment,
+        explanation:trialPlan?.note || '根据参考视频，已匹配当前可执行的'+matched.label+'。'+(matched.gap || '')};
+      styleStudioMessages.push({role:'assistant',text:result.source === 'youtube_url'
+        ? `已完成公开链接的模型分析，列出 ${result.shots.length} 个估计段落。${trialPlan ? '已匹配手写白板试制方案；填写样片选题即可生成，满意后可保存复用。样片尚未与原片逐帧验收。' : '当前制作能力不匹配；请查看右侧缺口或补充 MP4。'}`
+        : '已完成参考素材拆解，共检测 '+result.shots.length+' 个镜头。'+(result.capabilityAssessment?.executable ? '已匹配'+(matched?.label || '可用形式')+'；可填写样片选题或细化方案。' : '发现制作能力缺口，请查看右侧结论。')+(matched?.gap || '')});
     } else if (/修改|调整|改成|换成|颜色|字体|布局|配音|动作/.test(message) && studioConfig()) {
       const result = await studioRequest('plan',{message,analysisId:styleStudioAnalysisId,styleId:styleStudioId,model:styleStudioModel,
         currentConfig:studioConfig()});
@@ -181,7 +269,7 @@ actions.studioMutate = async value => { const [action,styleId]=value.split('|');
   if (action === 'delete' && !confirm('删除这个个人风格？已生成的样片文件会保留。')) return;
   const name = action === 'rename' ? prompt('新名称',studioStyles().find(x => x.id === styleId)?.name || '') : '';
   if (action === 'rename' && !name) return;
-  await studioRequest('mutate',{action,styleId,name}); await loadStyleStudio(true);
+  await studioRequest('mutate',{action,styleId,name}); await loadStyleStudio(true); if (route === 'create') render();
 };
 actions.studioVersion = index => { const history=studioStyle()?.history || []; const old=history.slice().reverse()[Number(index)]; if (!old) return; styleStudioDraft={name:studioStyle().name,config:structuredClone(old.config),explanation:'已载入历史制作参数。生成新样片后可保存为当前版本。'}; styleStudioPreviewId=old.previewId; render(); };
 actions.studioConfig = (value, node) => {

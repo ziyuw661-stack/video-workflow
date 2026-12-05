@@ -247,6 +247,8 @@ function captureTaskFormDraft() {
     runAt: values.get('runAt') || '',
     repeatDays: values.get('repeatDays'),
     publishClock: values.get('publishClock') || '',
+    madeForKids: values.get('kids') === 'yes' ? true : values.get('kids') === 'no' ? false : undefined,
+    containsSyntheticMedia: values.get('synthetic') === 'yes' ? true : values.get('synthetic') === 'no' ? false : undefined,
     confirmPublish: values.has('confirmPublish'),
     autoTopic: values.has('autoTopic'),
     direction: values.get('direction'),
@@ -704,7 +706,7 @@ function deskVideoState(row) {
   if (row.status === 'rejected') return ['打回待修改', 'red'];
   if (row.status === 'approved') {
     if (!row.reviewLock) return ['历史审核 · 待锁定', 'amber'];
-    if (row.publishState === 'waiting') return [row.uploadPlan?.nativePublishAt ? '等待提前上传' : '等待上传', 'blue'];
+    if (row.publishState === 'waiting') return [row.approvalMode === 'automatic' ? '自动发布已排期' : row.uploadPlan?.nativePublishAt ? '等待提前上传' : '等待上传', 'blue'];
     if (row.publishState === 'uploading') return ['正在上传', 'blue'];
     return [knownPlatform(account(row.account_id)?.platform) === 'YouTube' ? '待排期' : '等待人工发布', 'blue'];
   }
@@ -744,7 +746,7 @@ function deskVideoDetail(row) {
   } else if (row.status === 'rejected') {
     primary = button('重新提交审核', 'queueStatus', row.id + ':pending', 'primary');
   } else if (row.status === 'approved' && !['uploaded','manual'].includes(row.publishState)) {
-    if (!issued) more.push(button('撤回审核', 'queueStatus', row.id + ':pending'));
+    if (!issued && row.approvalMode !== 'automatic') more.push(button('撤回审核', 'queueStatus', row.id + ':pending'));
     if (!lock && hasMedia && target) primary = button('补做版本审核', 'queueStatus', row.id + ':approved', 'primary');
     if (lock && !issued && knownPlatform(target?.platform) === 'YouTube') primary = button(plan ? '修改上传安排' : '安排 YouTube 上传', 'scheduleVideoUpload', row.id, 'primary');
     if (lock && !['uploading','uploaded'].includes(row.publishState)) {
@@ -789,9 +791,10 @@ function deskVideoDetail(row) {
     ${videoSection('选题与脚本', [row.preparationChecks?.length ? '生成前勾选 ' + row.preparationChecks.length + ' 项' : '', row.publishChecks?.length ? '审核勾选 ' + row.publishChecks.length + ' 项' : ''].filter(Boolean).join(' · '), row.topic || row.source_form
       ? `<dl class="video-evidence">${row.source_form ? videoEvidence('生成方式', h(row.source_form)) : ''}${row.topic ? videoEvidence('参考选题', topicReference(row.topic, false)) : ''}</dl>`
       : '<p class="sub">暂无选题信息。</p>')}
-    ${videoSection('审核与发布', '', row.reviewedAt || plan || row.youtube || receipt || publicId
+    ${videoSection('审核与发布', '', row.reviewedAt || row.automaticAuthorizedAt || plan || row.youtube || receipt || publicId
       ? `<dl class="video-evidence">
       ${row.reviewedAt ? videoEvidence('审核时间', h(videoTime(row.reviewedAt))) : ''}
+      ${row.automaticAuthorizedAt ? videoEvidence('发布方式', '按工作台设置自动发布 · ' + h(videoTime(row.automaticAuthorizedAt))) : ''}
       ${plan ? videoEvidence('上传计划', h(videoTime(plan.at) + ' · ' + privacyLabels[plan.privacy])) : ''}
       ${row.youtube?.publishAt ? videoEvidence('平台公开排期', h(videoTime(row.youtube.publishAt))) : ''}
       ${row.youtube ? videoEvidence('平台回执', (youtubeUrl ? deskLink(youtubeUrl,'打开 YouTube Studio') + ' · ' : '') + h(privacyLabels[row.youtube.privacy] + ' · ' + deskVideoState(row)[0]) + (row.youtube.state === 'public' ? ' · ' + deskLink('https://www.youtube.com/watch?v=' + row.youtube.id,'打开公开视频') : '')) : ''}
@@ -800,9 +803,10 @@ function deskVideoDetail(row) {
       ${receipt?.platformId || row.youtube?.id ? videoEvidence('平台视频 ID', h(receipt?.platformId || row.youtube.id)) : ''}
       </dl>`
       : '<p class="sub">尚未进入审核与发布流程。</p>')}
-    ${videoSection('复盘数据', metrics.length ? metrics.length + ' 次记录' : importedMetrics ? '补录快照' : '', metrics.length
+    ${videoSection('复盘数据', metrics.length ? metrics.length + ' 次记录' : importedMetrics ? '补录快照' : row.officialMetrics ? '官方同步' : '', metrics.length
       ? `<dl class="video-evidence">${videoEvidence('最近复盘', h(videoTime(metrics.at(-1).at) + ' · ' + metricText(metrics.at(-1))))}</dl>${metrics.length > 1 ? `<details class="video-prod"><summary>复盘历史（${metrics.length} 次）</summary><ol>${metrics.slice().reverse().map(item => `<li>${h(videoTime(item.at) + ' · ' + metricText(item))}</li>`).join('')}</ol></details>` : ''}`
       : importedMetrics ? `<dl class="video-evidence">${videoEvidence('补录数据', h(`播放 ${importedMetrics.plays ?? '—'} · 点赞 ${importedMetrics.likes ?? '—'} · 评论 ${importedMetrics.comments ?? '—'}`))}</dl><p class="sub">${h(importedMetrics.note || '来自补录资料，未连接自动数据同步。')}</p>`
+      : row.officialMetrics ? `<dl class="video-evidence">${videoEvidence('YouTube 官方', h(`播放 ${row.officialMetrics.views ?? '—'} · 点赞 ${row.officialMetrics.likes ?? '—'} · 评论 ${row.officialMetrics.comments ?? '—'}`))}</dl><p class="sub">采集时间 ${h(videoTime(row.officialMetrics.collectedAt))} · 视频 ID ${h(row.officialMetrics.platformVideoId)}</p>`
       : '<p class="sub">发布后可通过「回填复盘数据」记录播放与互动表现。</p>')}
     ${videoSection('关联资料', '', github || drive
       ? `<dl class="video-evidence">${github ? videoEvidence('GitHub', deskLink(github,'打开关联代码')) : ''}${drive ? videoEvidence('Drive', deskLink(drive,'打开关联素材')) : ''}</dl>`
@@ -884,8 +888,9 @@ function homeConnectedPlatforms() {
 }
 renderers.home = () => {
   const name = teamUser?.name || operator;
+  const t = ORIN_I18N.t;
   return `<div class="orin-home">
-    <div class="orin-home-main"><header class="orin-welcome"><p>Welcome back, ${h(name)} 👋</p><h1>Create Video Content<br>from Idea to Publish</h1><p>All your video creation and automation tools in one place.</p></header>
+    <div class="orin-home-main"><header class="orin-welcome"><p>${t('Welcome back,','欢迎回来，')} ${h(name)}</p><h1>${t('Create videos in your own style','用自己的风格创作视频')}</h1><p>${t('Create, manage, and grow your video channels in one workspace.','在一个工作台中创作视频、管理内容与运营账号。')}</p></header>
       <div class="orin-entry-grid"><button type="button" class="orin-entry orin-entry-create" data-action="nav" data-value="create"><span class="orin-entry-icon" aria-hidden="true">▶</span><span><strong>创建视频</strong><em>用自己的风格，把想法制作成视频</em></span><b aria-hidden="true">→</b></button>
         <button type="button" class="orin-entry orin-entry-automation" data-action="nav" data-value="automation"><span class="orin-entry-icon" aria-hidden="true">↻</span><span><strong>自动化任务</strong><em>设置周期制作，管理已有任务</em></span><b aria-hidden="true">→</b></button></div>
       ${homeProductionPreview(true)}
@@ -915,14 +920,15 @@ function homeStyleCards(rows) {
   if (!rows.length) return `<div class="create-style-empty"><strong>还没有个人风格</strong><p>从参考作品或创作需求开始建立，保存后会显示在这里。</p>${button('新建风格','homeNewStyle','','primary')}</div>`;
   return rows.map(style => {
     const selected = homeVideoOptions.styleId === style.id;
-    const source = style.id.startsWith('preset:') ? '已验证' : '我的风格';
+    const source = style.id.startsWith('preset:') ? '技术样片' : '我的风格';
     const media = style.sample
       ? `<video muted playsinline preload="metadata" poster="${h(style.poster || '')}" src="${h(style.sample)}#t=0.1"></video>`
       : `<img src="${h(style.poster || '/style-demos/slideshow.jpg')}" alt="">`;
-    return `<button type="button" class="create-style-card${selected ? ' selected' : ''}" data-action="homeSelectStyle" data-value="${h(style.id)}" aria-pressed="${selected}">
+    const card = `<button type="button" class="create-style-card${selected ? ' selected' : ''}" data-action="homeSelectStyle" data-value="${h(style.id)}" aria-pressed="${selected}">
       <span class="create-style-media">${media}<span class="create-style-source">${source}</span>${selected ? '<span class="create-style-check" aria-hidden="true">✓</span>' : ''}</span>
       <span class="create-style-copy"><strong>${h(style.name)}</strong><small>${h(homeStyleDescription(style))}</small><em>${h(style.config?.ratio || '画幅可设置')} · 版本 ${h(style.version || 1)}</em></span>
     </button>`;
+    return `<div class="create-style-item">${card}${source === '我的风格' ? `<div class="create-style-item-actions">${button('编辑风格','homeEditStyle',style.id,'text-button')}<details class="create-style-manage"><summary>管理</summary><div>${button('复制风格','studioMutate','copy|'+style.id)}${styleStudioState?.defaultId === style.id ? '' : button('设为默认','studioMutate','default|'+style.id)}${button('删除风格','studioMutate','delete|'+style.id)}</div></details></div>` : ''}</div>`;
   }).join('');
 }
 function homeRecentCompact() {
@@ -940,14 +946,15 @@ renderers.create = () => {
     <header class="create-page-heading"><div><h1 id="video-create-title">创建视频</h1><p>从创意到成片，让视频创作更简单</p></div><span>${selected ? `当前风格：${h(selected.name)}` : '正在加载制作风格'}</span></header>
     <div class="create-page-layout"><div class="create-page-main">
       <section class="create-prompt" aria-labelledby="create-prompt-title"><div class="create-section-heading"><div><h2 id="create-prompt-title">你想创作什么视频？</h2><p>支持输入一句选题、详细提示词或完整文稿</p></div></div>
-        <label for="nl-input" class="visually-hidden">创作需求</label><textarea id="nl-input" rows="5" maxlength="3600" placeholder="例如：用白板手绘讲清楚 Put 和 Call 的区别，面向期权初学者，并给出一个生活化例子。">${h(nlDraft)}</textarea>
+        <label for="nl-input" class="visually-hidden">创作需求</label><textarea id="nl-input" rows="5" maxlength="${homePromptSource === 'manuscript' ? 12000 : 3600}" placeholder="例如：用白板手绘讲清楚 Put 和 Call 的区别，面向期权初学者，并给出一个生活化例子。">${h(nlDraft)}</textarea>
         ${homePromptOptimization.error ? `<p class="create-prompt-error" role="alert">${h(homePromptOptimization.error)}</p>` : homePromptOptimization.original ? `<p class="create-prompt-success">创作需求已优化 · ${h(homePromptOptimization.provider)}</p>` : ''}
         <div class="create-prompt-tools"><div>${button(homePromptOptimization.busy ? '正在优化…' : 'AI 优化创作需求','homeOptimizePrompt','','create-optimize')}${homePromptOptimization.original ? button('恢复原文','homeRestorePrompt','','text-button') : ''}</div><div>${button('上传文稿','homeUploadScript')}${button('导入素材','homeImportAssets')}</div></div>
         <input id="create-script-file" type="file" accept=".txt,.md,text/plain,text/markdown" hidden>
       </section>
-      <section class="create-styles" aria-labelledby="create-style-title"><div class="create-section-heading"><div><h2 id="create-style-title">选择制作风格</h2><p>以下风格均连接真实制作配置与样片</p></div>${button('新建风格','homeNewStyle','','create-new-style')}</div>
+      <section class="create-styles" aria-labelledby="create-style-title"><div class="create-section-heading"><div><h2 id="create-style-title">选择制作风格</h2><p>内置形式可生成技术样片；请预览画面效果后使用</p></div>${button('新建风格','homeNewStyle','','create-new-style')}</div>
         <nav class="create-style-tabs" aria-label="风格范围">${[['recommended','推荐风格',recommended.length],['mine','我的风格',owned.length],['all','全部风格',styles.length]].map(([key,label,count]) => `<button type="button" data-action="homeStyleTab" data-value="${key}" aria-current="${homeStyleTab === key ? 'page' : 'false'}">${label}<span>${count}</span></button>`).join('')}</nav>
         <div class="create-style-grid">${homeStyleCards(shown)}</div>
+        ${homeStyleTab === 'mine' && typeof studioReferences === 'function' ? `<section class="create-reference-section" aria-label="已参考素材">${studioReferences()}</section>` : ''}
         <div class="create-continue"><span>${selected ? `已选择「${h(selected.name)}」，继续后可确认账号、语言、画幅、时长与配音。` : '请先选择一个可用风格。'}</span>${button('继续制作','homeContinueCreate','','primary')}</div>
       </section>
     </div><aside class="create-page-side">
@@ -960,6 +967,8 @@ const homeCapturePrompt = () => { if ($('nl-input')) nlDraft = $('nl-input').val
 actions.homeStyleTab = value => { homeCapturePrompt(); homeStyleTab = value; render(); };
 actions.homeSelectStyle = value => { homeCapturePrompt(); homeVideoOptions.styleId = value; render(); };
 actions.homeNewStyle = () => { homeCapturePrompt(); navigate('styleStudio'); actions.studioNew(); };
+actions.homeImportStyleReference = () => { homeCapturePrompt(); navigate('styleStudio'); actions.studioNew(); actions.studioUpload(); };
+actions.homeEditStyle = id => { homeCapturePrompt(); navigate('styleStudio'); actions.studioOpen(id); };
 actions.homeUploadScript = () => $('create-script-file')?.click();
 actions.homeImportAssets = () => { navigate('materials'); actions.edit?.('materials'); };
 actions.homeRestorePrompt = () => { if (!homePromptOptimization.original) return; nlDraft = homePromptOptimization.original; homePromptOptimization.original = ''; homePromptOptimization.provider = ''; homePromptOptimization.error = ''; render(); };
@@ -980,9 +989,10 @@ actions.homeOptimizePrompt = async () => {
 actions.homeContinueCreate = () => {
   const text = $('nl-input')?.value.trim() || '';
   if (!text) throw new Error('请先输入创作需求或上传文稿。');
+  if (text.length > (homePromptSource === 'manuscript' ? 12000 : 3600)) throw new Error('输入内容过长，请拆分文稿后再制作。');
   const style = homeCreateStyles().styles.find(item => item.id === homeVideoOptions.styleId);
   if (!style) throw new Error('请先选择一个可用的制作风格。');
-  nlDraft = text; flow.text = text; flow.original = text; flow.source = homePromptSource; flow.optimized = null; flow.useOptimized = false; flow.title = ''; flow.narration = ''; flow.cadence = 'once'; flow.duration = homeVideoOptions.duration; flow.direction = homeVideoOptions.direction; flow.error = '';
+  nlDraft = text; flow.text = text; flow.original = text; flow.source = homePromptSource; flow.optimized = null; flow.useOptimized = false; flow.title = ''; flow.narration = ''; flow.narrationEdited = false; flow.cadence = 'once'; flow.duration = homeVideoOptions.duration; flow.direction = homeVideoOptions.direction; flow.error = '';
   useVideoStyle(style.id);
 };
 document.addEventListener('change', async event => {
@@ -992,7 +1002,8 @@ document.addEventListener('change', async event => {
   if (!/\.(txt|md)$/i.test(file.name) && !['text/plain','text/markdown'].includes(file.type)) { event.target.value = ''; status('当前支持上传 TXT 或 Markdown 文稿。', true); return; }
   const text = await file.text();
   if (!text.trim()) { event.target.value = ''; status('文稿内容为空。', true); return; }
-  nlDraft = text.slice(0,3600); homePromptSource = 'manuscript'; homePromptOptimization.original = ''; homePromptOptimization.error = ''; event.target.value = ''; render();
+  if (text.length > 12000) { event.target.value = ''; status(`文稿共 ${text.length} 字，单次最多 12000 字；请拆成多条视频后导入，原文件未被修改。`, true); return; }
+  nlDraft = text; homePromptSource = 'manuscript'; homePromptOptimization.original = ''; homePromptOptimization.error = ''; event.target.value = ''; render();
   setTimeout(() => $('nl-input')?.focus(), 0);
 });
 document.addEventListener('input', event => { if (event.target?.id === 'nl-input') nlDraft = event.target.value; });
@@ -1088,6 +1099,7 @@ async function openTaskComposer(draft = {}, plan) {
   if (draft.scriptOnly && !specs.length) throw new Error(draft.language === 'zh-CN'
     ? '当前没有符合所选比例的中文制作模板，请直接粘贴你的文字稿继续。' : '当前没有可直接套用的制作模板，请直接粘贴你的文字稿继续。');
   const ref = draft.reference;
+  const automaticPublishing = data.settings?.videoReviewMode === 'automatic';
   videoForm(plan ? '编辑定时计划' : draft.autoDraft ? '预览并编辑脚本' : '确认生成任务', `${draft.text ? '<p class="sub">' + h(draft.text) + '</p>' : ''}${topicReference(ref)}
     ${(draft.warnings || []).map(message => '<p class="sub">' + h(message) + '</p>').join('')}
     <section class="form-section">
@@ -1098,8 +1110,10 @@ async function openTaskComposer(draft = {}, plan) {
         ${dateInput('执行时间（北京时间）','runAt',draft.runAt || (draft.text ? '' : toDateInput(2 * 60000)))}
         <label>自定义间隔（天）<input name="repeatDays" type="number" min="2" max="90" placeholder="仅自定义周期生效，2–90 天" value="${h(draft.repeatDays || 2)}"></label>
         <label>定时公开时刻（北京时间）<input name="publishClock" type="time" value="${h(draft.publishClock || '')}"></label>
-        <p class="field-hint full">可选。审核通过后按此时刻在目标 YouTube 频道公开，留空则不排期。</p>
+        <p class="field-hint full">可选。设置后由 YouTube 在此时刻公开；留空则不自动发布。当前默认：${automaticPublishing ? '技术检查通过后自动发布' : '先人工审核'}。</p>
         <label class="row full"><input type="checkbox" name="confirmPublish">授权按该时刻在目标 YouTube 频道公开</label>
+        <label>面向儿童<select name="kids"><option value="">自动发布时请选择</option><option value="yes"${draft.madeForKids === true ? ' selected' : ''}>是</option><option value="no"${draft.madeForKids === false ? ' selected' : ''}>否</option></select></label>
+        <label>需要申报真实感合成内容<select name="synthetic"><option value="">自动发布时请选择</option><option value="yes"${draft.containsSyntheticMedia === true ? ' selected' : ''}>是</option><option value="no"${draft.containsSyntheticMedia === false ? ' selected' : ''}>否</option></select></label>
       </div>
     </section>
     <section class="form-section">
@@ -1127,7 +1141,7 @@ async function openTaskComposer(draft = {}, plan) {
     <section class="form-section">
       <div data-video-prep>${videoCheckForm('before', draft.accountId, draft.preparationChecks)}</div>
     </section>
-    <p class="sub">${draft.scriptOnly ? '沿用所选脚本的语言、画幅和配音。' : '旁白可编辑，每段配一组画面。'}成片先进入人工审核。</p>`,
+    <p class="sub">${draft.scriptOnly ? '沿用所选脚本的语言、画幅和配音。' : '旁白可编辑，每段配一组画面。'}${automaticPublishing ? '已授权且声明完整的 YouTube 定时任务通过技术检查后自动发布；其他成片仍进入待审核。' : '成片先进入人工审核。'}</p>`,
     plan ? '保存计划' : draft.autoDraft ? '确认生成视频' : '确认创建', async values => {
       const spec = specs.find(item => item.name === values.get('spec'));
       const ratio = values.get('ratio');
@@ -1138,13 +1152,17 @@ async function openTaskComposer(draft = {}, plan) {
       const narration = String(values.get('narration') || '').trim();
       if (!runAt) throw new Error('请填写执行时间。');
       const autoTopic = values.has('autoTopic');
+      if (automaticPublishing && values.get('publishClock') && (!['yes','no'].includes(values.get('kids')) || !['yes','no'].includes(values.get('synthetic')))) throw new Error('自动发布请先填写 YouTube 内容声明。');
       if (autoTopic && spec) throw new Error('自动选题与现有脚本请选择其一。');
       if (!autoTopic && !spec && (!title || !narration)) throw new Error('请选现有脚本，或填写片名和旁白。');
       if (spec && narration) throw new Error('现有脚本和新旁白任选其一。');
       if (spec && ratio && ratioText(spec.dimensions) !== ratio) throw new Error('所选脚本的画幅与要求不一致。');
       if (spec && language && !String(spec.language || '').toLowerCase().startsWith(language.slice(0,2))) throw new Error('所选脚本的语言与要求不一致。');
       const body = { accountId:values.get('account'), runAt, cadence, action:'update',
-        repeatDays:Number(values.get('repeatDays')), publishClock:values.get('publishClock'), confirmPublish:values.has('confirmPublish'), preparationChecks:values.getAll('videoChecks').map(Number), module:values.get('module'),
+        repeatDays:Number(values.get('repeatDays')), publishClock:values.get('publishClock'), confirmPublish:values.has('confirmPublish'),
+        madeForKids:values.get('kids') === 'yes' ? true : values.get('kids') === 'no' ? false : undefined,
+        containsSyntheticMedia:values.get('synthetic') === 'yes' ? true : values.get('synthetic') === 'no' ? false : undefined,
+        preparationChecks:values.getAll('videoChecks').map(Number), module:values.get('module'),
         styleId:values.get('styleId') || undefined,
         direction:values.get('direction'), targetSeconds:Number(values.get('targetSeconds')),
         ...(autoTopic ? {autoTopic:true,ratio:ratio || '9:16',language:language || 'en-US'} : spec ? {spec:spec.name} : {brief:{title,narration,ratio:ratio || '9:16',language:language || 'en-US'}}),
@@ -1193,6 +1211,7 @@ actions.editVideoSchedule = id => {
   if (!plan) return;
   const {task} = plan;
   return openTaskComposer({spec:task.spec,accountId:task.accountId,cadence:plan.cadence,runAt:shanghaiInput(plan.nextAt || plan.startAt), repeatDays:plan.repeatDays, publishClock:plan.publishRule?.clock,
+    madeForKids:plan.publishRule?.madeForKids, containsSyntheticMedia:plan.publishRule?.containsSyntheticMedia,
     autoTopic:task.autoTopic,
     reference:task.topic,preparationChecks:task.preparationChecks,topic:task.brief ? task.title : task.topic?.title,narration:task.brief?.narration,
     language:task.brief?.language || (task.autoTopic ? 'en-US' : ''), ratio:ratioText(task.dimensions),styleId:task.styleId,module:task.module,direction:task.direction,duration:task.targetSeconds},plan);
@@ -1310,7 +1329,7 @@ function videoProductionDetail(entry) {
   }
   const qc = meta.qc || {};
   const qcMap = { technical_checks: '技术检查', visual_audio_content_review: '画面与配音复核', publication: '发布放行' };
-  const qcText = { passed: '通过', pending: '待复核', pending_human_review: '待人工审核', blocked_until_review: '审核通过前不放行' };
+  const qcText = { passed: '通过', pending: '待复核', pending_human_review: '待人工审核', blocked_until_review: '审核通过前不放行', pending_automatic_policy: '等待自动发布条件检查' };
   const qcRows = Object.entries(qcMap).map(([key, label]) => videoEvidence(label, qc[key] ? h(qcText[qc[key]] || qc[key]) : '<span class="muted">无记录</span>')).join('') +
     (qc.av_difference_seconds != null ? videoEvidence('音画时差', h(Number(qc.av_difference_seconds).toFixed(3) + ' 秒')) : '') +
     (qc.subtitle_end_seconds != null ? videoEvidence('字幕结束', h(Number(qc.subtitle_end_seconds).toFixed(2) + ' 秒')) : '');

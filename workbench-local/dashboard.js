@@ -91,13 +91,15 @@ function dashboardMetrics(videos, accounts, revenues, daily, from, to) {
   const followerCounts = accounts.map(account => accountFollowers(account).followers).filter(value => value != null);
   const range = '近 ' + days + ' 天';
   const dailyLabel = shortDate(from) + '–' + shortDate(to) + ' · 含老视频';
+  const dailyPlays = daily.filter(row => row.total_plays != null && row.total_plays !== '');
+  const dailyFollowers = daily.filter(row => row.followers_net != null && row.followers_net !== '');
   const cards = [
-    daily.length ? [range + '总播放（每天口径）', compact(sum(daily, 'total_plays')), dailyLabel] :
+    dailyPlays.length ? [range + '总播放（每天口径）', compact(sum(dailyPlays, 'total_plays')), dailyLabel] :
       ['总播放', compact(sum(videos, 'plays')), days ? range + '发布的 ' + n + ' 条视频累计' : n + ' 条视频的累计播放'],
     ['总粉丝', followerCounts.length ? compact(followerCounts.reduce((total, value) => total + Number(value), 0)) : '待同步',
       '有数据 ' + followerCounts.length + ' / ' + accounts.length + ' 个账号 · 国内 ' + domestic + ' / 海外 ' + (accounts.length - domestic)],
     ['总互动', compact(interactions.reduce((total, value) => total + value, 0)), interactions.map((value, i) => interactionNames[i] + ' ' + compact(value)).join(' · ')],
-    daily.length ? [range + '总涨粉', compact(sum(daily, 'followers_net')), dailyLabel] :
+    dailyFollowers.length ? [range + '总涨粉', compact(sum(dailyFollowers, 'followers_net')), dailyLabel] :
       [days ? range + '新发视频涨粉' : '总涨粉（视频带来）', compact(followers), '平均每条涨 ' + (n ? Math.round(followers / n) : 0) + ' 粉'],
     ['平均完播率', percent(mean(videos, 'completion_rate')), mean(videos, 'retention_2s') === null ? '还没回填留存数据' : '2 秒留存平均 ' + percent(mean(videos, 'retention_2s'))],
     ['累计总收益', revenues.length ? money(sum(revenues, 'amount')) : '¥0', revenues.length ? '全部 ' + revenues.length + ' 笔记账合计' : '还没记过收益']
@@ -239,7 +241,7 @@ renderers.dashboard = () => {
   const today = currentDate();
   const cutoff = days ? dayShift(today, 1 - days) : '';
   const dateFiltered = row => inScope(row) && (!cutoff || row.date >= cutoff && row.date <= today);
-  const videos = data.videos.filter(dateFiltered).sort((a, b) => (b.plays || 0) - (a.plays || 0));
+  const videos = data.videos.filter(dateFiltered).sort((a, b) => (metricValue(b, 'plays') || 0) - (metricValue(a, 'plays') || 0));
   const revenues = data.revenues.filter(row => inScope(row) && row.currency === 'CNY');
   const dailyEnd = newest(data.dailyStats)[0]?.date || today;
   const dailyStart = days ? dayShift(dailyEnd, 1 - days) : dailyEnd;
@@ -258,7 +260,18 @@ renderers.dashboard = () => {
   const weekStart = dayShift(today, -weekday);
   const weekEnd = dayShift(weekStart, 6);
   const thisWeek = data.tasks.filter(row => inScope(row) && row.date >= weekStart && row.date <= weekEnd);
+  const analyticsAccounts = accounts.filter(row => row.platform === 'YouTube');
   return `<h1>数据看板</h1><p class="sub sub-home">先看总数，再看趋势。</p>` + dashboardToolbar() + dashboardMetrics(videos, accounts, revenues, daily, dailyStart, dailyEnd) +
+    panel('YouTube Analytics 深度表现', analyticsAccounts.length ? list(analyticsAccounts.map(row => {
+      const analytics = row.analytics?.source === 'youtube-analytics'
+        ? `${h(row.analytics.startDate + ' — ' + row.analytics.endDate)} · 观看 ${exactNumber(row.analytics.watchMinutes)} 分钟 · 平均 ${row.analytics.averageViewDurationSec == null ? '—' : Number(row.analytics.averageViewDurationSec).toFixed(1) + ' 秒'} · 平均观看 ${percent(row.analytics.averageViewPercentage, 1)}`
+        : '未授权或暂无 Analytics 报告';
+      const reach = row.reach?.source === 'youtube-reporting'
+        ? ` · Reach ${h(row.reach.startDate + ' — ' + row.reach.endDate)} · 展示 ${exactNumber(row.reach.impressions)} · 点击率 ${row.reach.ctrFraction == null ? '—' : (row.reach.ctrFraction * 100).toFixed(2) + '%'}`
+        : ' · Reach 等待官方报表或暂无可用数据';
+      return `${button(row.name, 'accountDetail', row.id)} · ${analytics}${reach}${row.analytics?.source === 'youtube-analytics' ? ' · ' + button('AI 运营分析', 'nav', 'operations') : ''}`;
+    })) : empty('暂无 YouTube 账号'),
+      'YouTube 官方报告；收益指标未接入。') +
     `<div class="chart-grid">${panel('近 14 天每天总播放', playTrend(data.dailyStats.filter(inScope), data.dailyStats), '含老视频，当天实际被看的次数。', `<div class="row">${button('每日明细', 'dailyDetail', '', 'text-button')}${button('＋ 记一天', 'edit', 'dailyStats')}</div>`)}${panel('各平台粉丝量对比', followerChart(accounts), '粉丝数在账号页维护。')}</div>` +
     panel('结论', list([
       ...(leader?.count ? [`<b>最值得加投入</b>　${h(leader.account.name)}（${h(leader.account.platform)}） · 累计播放 ${compact(leader.plays)} · ${leader.count} 条视频 · 平均完播 ${percent(leader.completion)}`] : []),
@@ -271,5 +284,5 @@ renderers.dashboard = () => {
     panel('账号排行', list(accountsRank.map(({account: a, count, plays, completion, newFollowers, interactions}, index) =>
       `${index+1} ${button(a.name, 'accountDetail', a.id)} ${platformBadge(a.platform)} ${regionBadge(a.region)} ${badge(tierNames[a.tier])}<div class="record-meta">粉丝 ${followersLabel(a)} · 总播放 ${compact(plays)} · 已记录视频 ${count} 条 · 平均播放 ${count ? compact(plays/count) : '—'} · 互动率 ${percent(plays ? 100*interactions/plays : null)} · 平均完播 ${percent(completion)} · 涨粉 ${compact(newFollowers)}</div>${dataBar(a.name, '总播放 ' + exactNumber(plays), leader?.plays ? plays / leader.plays * 100 : 0)}`))) +
     panel('单条排行 Top 5', list(videos.slice(0, 5).map((v, index) =>
-      `<b>#${index + 1}</b> ${button(v.title, 'videoDetail', v.id, 'text-button')}<div class="record-meta">${account(v.account_id)?.platform ? platformBadge(account(v.account_id).platform) : ''}${h(accountName(v.account_id))} · ${shortDate(v.date)} · 点赞率 ${percent(v.plays ? v.likes/v.plays*100 : null)} · 分享率 ${percent(v.plays ? v.shares/v.plays*100 : null)} · 完播 ${percent(v.completion_rate, 2)} · 2秒留存 ${percent(v.retention_2s, 2)} · ${compact(v.plays)} 播放</div>${dataBar(v.title, '播放 ' + exactNumber(v.plays), top?.plays ? v.plays / top.plays * 100 : 0)}`)), '', button('查看明细 / 回填', 'openDashboardReview', 'videos')) + dashboardReviewDetails();
+      `<b>#${index + 1}</b> ${button(v.title, 'videoDetail', v.id, 'text-button')}<div class="record-meta">${account(v.account_id)?.platform ? platformBadge(account(v.account_id).platform) : ''}${h(accountName(v.account_id))} · ${shortDate(v.date)} · 点赞率 ${percent(metricValue(v, 'plays') ? metricValue(v, 'likes')/metricValue(v, 'plays')*100 : null)} · 分享率 ${percent(metricValue(v, 'plays') ? v.shares/metricValue(v, 'plays')*100 : null)} · 完播 ${percent(v.completion_rate, 2)} · 2秒留存 ${percent(v.retention_2s, 2)} · ${compact(metricValue(v, 'plays'))} 播放</div>${dataBar(v.title, '播放 ' + exactNumber(metricValue(v, 'plays')), metricValue(top, 'plays') ? metricValue(v, 'plays') / metricValue(top, 'plays') * 100 : 0)}`)), '', button('查看明细 / 回填', 'openDashboardReview', 'videos')) + dashboardReviewDetails();
 };

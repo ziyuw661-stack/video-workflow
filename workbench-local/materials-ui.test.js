@@ -10,7 +10,7 @@ test('materials opens directly, renders imported and sheet-only rows, and surviv
   const elements = new Map();
   const createElement = () => ({
       dataset: {}, classList: { add() {}, remove() {}, toggle() {} }, addEventListener() {}, setAttribute() {},
-      append() {}, appendChild() {}, before() {}, querySelector: getElementById, style: { setProperty() {} }
+      append() {}, appendChild() {}, before() {}, querySelector: getElementById, showModal() {}, close() {}, style: { setProperty() {} }
   });
   const getElementById = id => {
     if (!elements.has(id)) elements.set(id, createElement());
@@ -33,13 +33,13 @@ test('materials opens directly, renders imported and sheet-only rows, and surviv
   let saved;
   const context = vm.createContext({
     URL, URLSearchParams, structuredClone,
-    document: { body: getElementById('body'), documentElement: getElementById('html'), createElement, getElementById, querySelector() { return null; }, addEventListener() {} },
+    document: { body: getElementById('body'), documentElement: getElementById('html'), createElement, getElementById, querySelector() { return createElement(); }, addEventListener() {} },
     window: { addEventListener: (name, callback) => events.set(name, callback), scrollTo() {} },
     localStorage: { getItem: () => null, setItem() {} },
     location: { hash: '#materials', search: '', origin: 'http://127.0.0.1:3015' },
     history: { pushState() {}, replaceState() {} },
     setInterval() {},
-    console: { error: (...args) => warnings.push(args) },
+    console: { error: (...args) => warnings.push(args.map(value => value?.stack || String(value))) },
     fetch: async (url, options = {}) => {
       if (options.method === 'PUT') saved = JSON.parse(options.body);
       return ({
@@ -54,7 +54,7 @@ test('materials opens directly, renders imported and sheet-only rows, and surviv
 
   await events.get('DOMContentLoaded')();
   await new Promise(setImmediate);
-  assert.match(getElementById('main').innerHTML, /素材库/);
+  assert.match(getElementById('main').innerHTML, /素材库/, JSON.stringify(warnings));
   assert.match(getElementById('main').innerHTML, /aria-label="修改状态：本地素材 &lt;测试&gt;"/);
   assert.equal(warnings.length, 0);
 
@@ -68,6 +68,21 @@ test('materials opens directly, renders imported and sheet-only rows, and surviv
   assert.equal((html.match(/data-change="materialQuickStatus"/g) || []).length, 2);
   assert.match(html, /class="material-thumb-ph"[^>]*>.*?platform-icon/);
   assert.doesNotMatch(html, /data-id="undefined"/);
+  assert.match(html, /data-action="playMaterial" data-value="https:\/\/www\.youtube\.com\/watch\?v=jDa0PE8k-5o"/);
+  vm.runInContext("actions.playMaterial('https://www.youtube.com/watch?v=jDa0PE8k-5o')", context);
+  assert.match(getElementById('material-player').innerHTML, /www\.youtube\.com\/embed\/jDa0PE8k-5o/);
+  assert.match(getElementById('material-player').innerHTML, /class="material-player-layout"/);
+  assert.match(getElementById('material-player').innerHTML, /本地素材 &lt;测试&gt;/);
+  assert.match(getElementById('material-player').innerHTML, /素材库链接与付费结账尚未接通/);
+
+  const tiktok = 'https://www.tiktok.com/@creator/video/6718335390845095173';
+  assert.match(vm.runInContext(`materialPreview({ title: '视频', platform: 'TikTok', url: '${tiktok}' })`, context), /data-action="playMaterial"/);
+  vm.runInContext(`actions.playMaterial('${tiktok}')`, context);
+  assert.match(getElementById('material-player').innerHTML, /www\.tiktok\.com\/player\/v1\/6718335390845095173/);
+  assert.match(getElementById('material-player').innerHTML, /在TikTok打开/);
+  vm.runInContext("actions.playMaterial('https://example.com/sample.mp4')", context);
+  assert.match(getElementById('material-player').innerHTML, /<video src="https:\/\/example\.com\/sample\.mp4" controls/);
+  assert.equal(vm.runInContext("materialPlayerSource('https://evil.tiktok.com/@a/video/6718335390845095173')", context), null);
 
   sheetResult = { items: null };
   await vm.runInContext('refreshSharedLibrary(true)', context);

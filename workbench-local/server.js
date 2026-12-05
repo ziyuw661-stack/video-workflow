@@ -3,13 +3,19 @@ const http = require('node:http');
 const fs = require('node:fs/promises');
 const { COPYFILE_EXCL } = require('node:fs').constants;
 const path = require('node:path');
+const os = require('node:os');
+const { spawn } = require('node:child_process');
 const { createHash, randomUUID } = require('node:crypto');
 const { createVideoAutomation } = require('./video-automation');
 const { createStyleStudio } = require('./style-studio');
 const { refreshMaterials, startMaterialsRefresh } = require('./sheet-materials');
 const { openTeam, collections } = require('./team-workspaces');
-const { createPlatformSync, newAccount } = require('./platform-accounts');
+const { createPlatformSync, newAccount, resolveTikTokAccount } = require('./platform-accounts');
 const { createYoutubeConnections, connectionCallback } = require('./youtube');
+const { createTikTokConnections, callbackPath: tiktokCallback } = require('./tiktok');
+const { createGoogleLogin } = require('./google-login');
+const { createVoiceClones } = require('./voice-clones');
+const { generateReport } = require('./operations-analysis');
 
 // Load workbench-local/.env for per-machine AI keys; real environment variables keep priority.
 for (const line of (() => { try { return require('node:fs').readFileSync(path.join(__dirname, '.env'), 'utf8').split(/\r?\n/); } catch { return []; } })()) {
@@ -29,6 +35,8 @@ if (publicUrl.origin !== localOrigin && (!teamRoot || publicUrl.protocol !== 'ht
 }
 const origin = publicUrl.origin;
 const youtubeConnections = createYoutubeConnections(origin);
+const tiktokConnections = createTikTokConnections(origin);
+const googleLogin = createGoogleLogin(origin);
 const dataFile = path.resolve(process.env.WORKBENCH_DATA || path.join(__dirname, 'data.json'));
 const assets = {
   '/': ['index.html', 'text/html'],
@@ -45,12 +53,14 @@ const assets = {
   '/app.js': ['app.js', 'text/javascript'],
   '/dashboard.js': ['dashboard.js', 'text/javascript'],
   '/pages.js': ['pages.js', 'text/javascript'],
+  '/pricing.js': ['pricing.js', 'text/javascript'],
   '/import.js': ['import.js', 'text/javascript'],
   '/excel-import-worker.js': ['excel-import-worker.js', 'text/javascript'],
   '/vendor/read-excel-file-9.3.20.min.js': ['vendor/read-excel-file-9.3.20.min.js', 'text/javascript'],
   '/video-ui.js': ['video-ui.js', 'text/javascript'],
   '/style-studio-ui.js': ['style-studio-ui.js', 'text/javascript'],
   '/create-flow.js': ['create-flow.js', 'text/javascript'],
+  '/operations-ui.js': ['operations-ui.js', 'text/javascript'],
   '/style-demos/slideshow.mp4': ['style-demos/slideshow.mp4', 'video/mp4'],
   '/style-demos/whiteboard-basic.mp4': ['style-demos/whiteboard-basic.mp4', 'video/mp4'],
   '/style-demos/whiteboard-handwrite.mp4': ['style-demos/whiteboard-handwrite.mp4', 'video/mp4'],
@@ -72,7 +82,7 @@ function reply(res, status, body, contentType = 'text/plain', headers = {}) {
     'X-Content-Type-Options': 'nosniff', 'Cross-Origin-Resource-Policy': 'same-origin',
     ...(teamRoot ? {
       'Referrer-Policy': 'no-referrer',
-      'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://i.ytimg.com https://img.youtube.com https://yt3.googleusercontent.com; media-src 'self' blob:; frame-src https://www.youtube.com https://www.youtube-nocookie.com; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+      'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://i.ytimg.com https://img.youtube.com https://yt3.googleusercontent.com; media-src 'self' blob: https:; frame-src https://www.youtube.com https://www.youtube-nocookie.com https://www.tiktok.com; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
     } : {}), ...headers
   });
   res.end(body);
@@ -115,9 +125,11 @@ async function requestJson(req, limit) {
   catch { throw Object.assign(new Error('JSON 格式无效'), { status: 400 }); }
 }
 
-const automation = createVideoAutomation({ root: __dirname, readData, transact, reply, requestJson, origin });
+const localVoices = createVoiceClones(path.resolve(process.env.WORKBENCH_YOUTUBE_DIR || path.join(__dirname, '.video-private')), __dirname);
+const automation = createVideoAutomation({ root: __dirname, readData, transact, reply, requestJson, origin, voiceClones: localVoices });
 const localPlatformSync = createPlatformSync({ readData, transact,
-  privateDir: path.resolve(process.env.WORKBENCH_YOUTUBE_DIR || path.join(__dirname, '.video-private')) });
+  privateDir: path.resolve(process.env.WORKBENCH_YOUTUBE_DIR || path.join(__dirname, '.video-private')),
+  tiktok: tiktokConnections });
 const studio = createStyleStudio({ root: __dirname,
   outputRoot: path.resolve(process.env.WORKBENCH_VIDEO_OUTPUT || path.join(__dirname, 'video-output')),
   readData, transact, reply, requestJson, origin });
@@ -127,13 +139,14 @@ function memberWorkspace(id) {
     const read = () => team.readData(id);
     const write = (change, expected) => team.transact(id, change, expected);
     const { privateDir } = team.paths(id);
-    const platforms = createPlatformSync({ readData: read, transact: write, privateDir });
+    const voices = createVoiceClones(privateDir, __dirname);
+    const platforms = createPlatformSync({ readData: read, transact: write, privateDir, tiktok: tiktokConnections });
     const worker = createVideoAutomation({
-      root: __dirname, readData: read, transact: write, reply, requestJson, origin, ...team.paths(id)
+      root: __dirname, readData: read, transact: write, reply, requestJson, origin, voiceClones: voices, ...team.paths(id)
     });
     const styles = createStyleStudio({ root: __dirname, outputRoot: team.paths(id).outputRoot,
       readData: read, transact: write, reply, requestJson, origin });
-    workspaces.set(id, { read, write, worker, styles, platforms });
+    workspaces.set(id, { read, write, worker, styles, platforms, voices });
     worker.start();
   }
   return workspaces.get(id);
@@ -145,7 +158,57 @@ async function handle(req, res) {
   if (req.url === '/api/session' && req.method === 'GET') {
     return json(res, 200, { team: Boolean(team), localSignup, user: user ? team.publicUser(user) : null });
   }
+  if (team && req.url === '/api/team/google/status' && req.method === 'GET') {
+    return json(res, 200, await googleLogin.status());
+  }
+  if (team && req.url === '/api/team/google/start') {
+    if (req.method !== 'POST' || req.headers.origin !== origin) return reply(res, 403, '请从登录页面发起');
+    const result = await googleLogin.start(req);
+    return json(res, 200, { url: result.url }, { 'Set-Cookie': result.cookie });
+  }
+  if (team && req.method === 'GET' && req.url.startsWith(connectionCallback + '?') &&
+    new URL(req.url, origin).searchParams.get('state')?.startsWith('login_')) {
+    const clear = `orin_google_login=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${origin.startsWith('https:') ? '; Secure' : ''}`;
+    try {
+      const identity = await googleLogin.finish(req, new URL(req.url, origin).searchParams);
+      const result = await team.googleLogin(req, identity);
+      return reply(res, 303, '', 'text/plain', { Location: '/#home', 'Set-Cookie': [clear, result.cookie] });
+    } catch (error) {
+      const code = error.status === 403 ? 'account' : 'failed';
+      return reply(res, 303, '', 'text/plain', { Location: '/?google=' + code + '#home', 'Set-Cookie': clear });
+    }
+  }
   if (team && req.url.startsWith('/api/team/')) {
+    if (req.url === '/api/team/migration-export' && req.method === 'GET') {
+      if (!user) return reply(res, 401, '请先登录团队工作台');
+      if (req.headers['sec-fetch-site'] === 'cross-site') return reply(res, 403, '请从工作台下载迁移包');
+      const snapshot = team.migrationSnapshot(user.id);
+      const memberPath = team.paths(user.id).outputRoot;
+      const memberDir = path.dirname(memberPath);
+      if (!(await fs.stat(memberDir).catch(() => null))?.isDirectory())
+        return reply(res, 409, '个人媒体目录不存在，迁移包尚不可用');
+      const stage = await fs.mkdtemp(path.join(os.tmpdir(), 'orin-migration-'));
+      try {
+        await fs.writeFile(path.join(stage, 'team.json'), JSON.stringify(snapshot), { mode: 0o600 });
+        await fs.copyFile(path.join(__dirname, 'scripts', 'restore-personal-migration.js'),
+          path.join(stage, 'restore-personal-migration.js'));
+        const archiveRoot = path.resolve(teamRoot);
+        const tar = spawn(process.platform === 'win32' ? 'tar.exe' : 'tar',
+          ['-czf', '-', '-C', stage, 'team.json', 'restore-personal-migration.js',
+            '-C', archiveRoot, 'members/' + user.id],
+          { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+        let stderr = '';
+        tar.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-2000); });
+        res.writeHead(200, { 'Content-Type': 'application/gzip',
+          'Content-Disposition': 'attachment; filename="orin-personal-migration.tar.gz"',
+          'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+        tar.stdout.pipe(res);
+        res.on('close', () => { if (!res.writableEnded) tar.kill(); });
+        const code = await new Promise((resolve, reject) => { tar.on('error', reject); tar.on('close', resolve); });
+        if (code !== 0) { console.error('个人迁移包生成失败：' + stderr); res.destroy(); }
+      } finally { await fs.rm(stage, { recursive: true, force: true }); }
+      return;
+    }
     if (req.method !== 'POST' || req.headers.origin !== origin || !/^application\/json(?:;|$)/i.test(req.headers['content-type'] || '')) {
       return reply(res, 403, '请通过工作台操作');
     }
@@ -155,18 +218,107 @@ async function handle(req, res) {
   }
   if (team && req.url.startsWith('/api/') && !user) return reply(res, 401, '请先登录团队工作台');
   const workspace = user ? memberWorkspace(user.id) :
-    { read: readData, write: transact, worker: automation, styles: studio, platforms: localPlatformSync };
+    { read: readData, write: transact, worker: automation, styles: studio, platforms: localPlatformSync, voices: localVoices };
   const [route, query = ''] = req.url.split('?', 2);
+  if (route === '/api/video/voices' && req.method === 'GET') {
+    const state = await workspace.voices.status();
+    return json(res, 200, { available: state.available, reason: state.reason || '', voices: await workspace.voices.list() });
+  }
+  if (route === '/api/video/voices' && req.method === 'POST') {
+    if (req.headers.origin !== origin || !/^application\/json(?:;|$)/i.test(req.headers['content-type'] || '')) return reply(res, 403, '请从工作台上传录音');
+    return json(res, 201, await workspace.voices.upload(await requestJson(req, 11 * 1024 * 1024)));
+  }
+  const voiceAudio = /^\/api\/video\/voices\/([0-9a-f-]{36})\/audio$/.exec(route);
+  if (voiceAudio && req.method === 'GET') {
+    const item = await workspace.voices.resolve(voiceAudio[1]);
+    return reply(res, 200, await fs.readFile(item.audio), 'audio/wav');
+  }
+  const voicePreview = /^\/api\/video\/voices\/([0-9a-f-]{36})\/preview$/.exec(route);
+  if (voicePreview && req.method === 'GET') {
+    const file = await workspace.voices.preview(voicePreview[1]);
+    return reply(res, 200, await fs.readFile(file), 'audio/wav');
+  }
+  const voiceDelete = /^\/api\/video\/voices\/([0-9a-f-]{36})$/.exec(route);
+  if (voiceDelete && req.method === 'DELETE') {
+    if (req.headers.origin !== origin) return reply(res, 403, '请从工作台删除个人声音');
+    const { data } = await workspace.read();
+    const voice = 'clone:' + voiceDelete[1];
+    const local = data.settings?.localVideo || {};
+    if ((local.schedules || []).some(row => row.state === 'active' && (row.task?.styleSnapshot?.voice === voice || row.task?.brief?.voice === voice)) ||
+        (local.jobs || []).some(row => ['scheduled','running'].includes(row.state) && (row.styleSnapshot?.voice === voice || row.brief?.voice === voice))) {
+      return reply(res, 409, '此声音正被待执行任务或系列使用，请先暂停相关任务');
+    }
+    await workspace.voices.remove(voiceDelete[1]);
+    return json(res, 200, { ok:true });
+  }
+  if (route === '/api/billing/status' && req.method === 'GET') {
+    // No payment provider or credit ledger is connected. Keep this server-owned
+    // response separate from importable workspace settings.
+    return json(res, 200, { verified: true, planId: 'free', subscription: null, credits: null,
+      checkoutAvailable: false, creditPurchasesAvailable: false });
+  }
   if (route === '/api/platform-accounts/add') {
     if (req.method !== 'POST' || req.headers.origin !== origin || !/^application\/json(?:;|$)/i.test(req.headers['content-type'] || '')) {
       return reply(res, 403, '请通过工作台新增账号');
     }
     return json(res, 200, await workspace.platforms.onboard(await requestJson(req, 4096) || {}));
   }
+  const tiktokAccount = /^\/api\/tiktok\/connect\/([1-9]\d{0,14})$/.exec(route);
+  if (tiktokAccount || route === '/api/tiktok/connect/new' || route === tiktokCallback) {
+    const memberId = user?.id || 'local';
+    const dir = user ? team.paths(user.id).privateDir :
+      path.resolve(process.env.WORKBENCH_YOUTUBE_DIR || path.join(__dirname, '.video-private'));
+    const accountId = tiktokAccount ? Number(tiktokAccount[1]) : null;
+    const { data } = await workspace.read();
+    const account = accountId == null ? null : data.accounts.find(row => row.id === accountId &&
+      String(row.platform).trim().toLowerCase() === 'tiktok');
+    if (accountId != null && !account) return reply(res, 404, '找不到此工作区的 TikTok 账号');
+    if (route === tiktokCallback) {
+      if (req.method !== 'GET') return reply(res, 405, '无效的 TikTok 回调方式');
+      let result;
+      try { result = await tiktokConnections.finish({ dir, memberId, params: new URLSearchParams(query),
+        save: async ({ user: profile, requestedAccountId, persist }) => {
+          const { result: boundId } = await workspace.write(async current => {
+            const row = resolveTikTokAccount(current, profile, requestedAccountId);
+            await persist(row.id);
+            workspace.platforms.bindTikTok(current, row, profile);
+            return row.id;
+          });
+          void workspace.platforms.sync(boundId, true).catch(() => {});
+          return boundId;
+        } }); }
+      catch (problem) {
+        if (!problem.status) throw problem;
+        const params = new URLSearchParams({ tt: 'failed', ttError: problem.message });
+        return reply(res, 303, '', 'text/plain', { Location: '/?' + params + '#accounts' });
+      }
+      return reply(res, 303, '', 'text/plain', { Location: '/?tt=' + result.result + '#accounts' });
+    }
+    if (req.method === 'GET') return json(res, 200, await tiktokConnections.status(dir, accountId));
+    if (req.method === 'DELETE' && account) {
+      if (req.headers.origin !== origin) return reply(res, 403, '请从工作台解除授权');
+      const result = await tiktokConnections.disconnect(dir, accountId);
+      await workspace.write(current => {
+        const row = current.settings?.platformSync?.[accountId];
+        if (row?.method === 'tiktok-official') {
+          current.settings.platformSync[accountId] = { platform: 'TikTok', url: row.url,
+            method: 'link', automatic: false, status: 'link-only' };
+          return true;
+        }
+        return false;
+      });
+      return json(res, 200, result);
+    }
+    if (req.method !== 'POST' || req.headers.origin !== origin ||
+        !/^application\/json(?:;|$)/i.test(req.headers['content-type'] || '')) return reply(res, 403, '请从账号管理发起 TikTok 授权');
+    await requestJson(req, 1024);
+    return json(res, 200, await tiktokConnections.start({ dir, memberId, accountId }));
+  }
   const youtubeAccount = /^\/api\/youtube\/connect\/([1-9]\d{0,14})$/.exec(route);
+  const analyticsAccount = /^\/api\/youtube\/analytics\/([1-9]\d{0,14})$/.exec(route);
   const newYoutube = route === '/api/youtube/connect/new';
   const confirmYoutube = route === '/api/youtube/connect/confirm';
-  if (youtubeAccount || newYoutube || confirmYoutube || route === connectionCallback) {
+  if (youtubeAccount || analyticsAccount || newYoutube || confirmYoutube || route === connectionCallback) {
     if (!user) return reply(res, 401, '请先用自己的 ORIN 成员账号登录');
     const { privateDir } = team.paths(user.id);
     async function getYouTubeAccount(id) {
@@ -200,15 +352,25 @@ async function handle(req, res) {
     if (route === connectionCallback) {
       if (req.method !== 'GET') return reply(res, 405, '无效 OAuth 回调方式');
       const completed = await youtubeConnections.finish({ memberId: user.id, dir: privateDir,
-        params: new URLSearchParams(query), save: saveYouTube });
+        params: new URLSearchParams(query), getAccount: getYouTubeAccount, save: saveYouTube });
+      if (completed.result === 'analytics-connected') {
+        await workspace.write(data => {
+          const row = data.settings?.platformSync?.[completed.accountId];
+          if (!row || row.method !== 'youtube-official') throw Object.assign(new Error('账号同步绑定已变化'), { status: 409 });
+          row.analyticsEnabled = true;
+          row.analyticsSync = { status: 'pending' };
+          return true;
+        });
+        void workspace.platforms.syncAnalytics(completed.accountId, true).catch(() => {});
+      }
       const params = new URLSearchParams({ yt: completed.result });
       if (completed.confirmation) params.set('ytConfirm', completed.confirmation);
       const destination = '/?' + params + '#accounts';
       return reply(res, 303, '', 'text/plain', { Location: destination, 'Referrer-Policy': 'no-referrer' });
     }
-    const account = youtubeAccount && await getYouTubeAccount(Number(youtubeAccount[1]));
+    const account = (youtubeAccount || analyticsAccount) && await getYouTubeAccount(Number((youtubeAccount || analyticsAccount)[1]));
     if (req.method === 'GET' && !confirmYoutube) return json(res, 200, await youtubeConnections.status(privateDir, account?.id));
-    if (req.method === 'DELETE' && account) return json(res, 200, await youtubeConnections.disconnect({ memberId: user.id, dir: privateDir, account }));
+    if (req.method === 'DELETE' && account && !analyticsAccount) return json(res, 200, await youtubeConnections.disconnect({ memberId: user.id, dir: privateDir, account }));
     if (req.method !== 'POST' || req.headers.origin !== origin || !/^application\/json(?:;|$)/i.test(req.headers['content-type'] || '')) {
       return reply(res, 403, '请从账号管理发起授权');
     }
@@ -223,7 +385,7 @@ async function handle(req, res) {
       return reply(res, 409, '频道 ID 与此账号已保存的频道主页不一致');
     }
     const result = await youtubeConnections.start({ memberId: user.id, dir: privateDir, account,
-      expectedChannel: account?.declaredChannel || expectedChannel });
+      expectedChannel: account?.declaredChannel || expectedChannel, analytics: Boolean(analyticsAccount) });
     return json(res, 200, result);
   }
   const platformAccount = /^\/api\/platform-accounts\/(\d+)$/.exec(route);
@@ -235,6 +397,55 @@ async function handle(req, res) {
     if (!body || typeof body !== 'object') return reply(res, 400, '请求参数无效');
     const result = await workspace.platforms.update(Number(platformAccount[1]), body);
     if (result === false) return reply(res, 409, '账号同步设置已变更');
+    return json(res, 200, result);
+  }
+  if (route === '/api/operations-analysis' && req.method === 'POST') {
+    if (req.headers.origin !== origin || !/^application\/json(?:;|$)/i.test(req.headers['content-type'] || ''))
+      return reply(res, 403, '请通过工作台生成报告');
+    const body = await requestJson(req, 4096);
+    const accountId = Number(body?.accountId);
+    const { data } = await workspace.read();
+    const report = await generateReport(data, accountId, body?.startDate, body?.endDate);
+    const { result } = await workspace.write(current => {
+      if (!current.accounts.some(row => row.id === accountId && String(row.platform).toLowerCase() === 'youtube'))
+        throw Object.assign(new Error('账号已变化'), { status: 409 });
+      current.operationsReports ||= [];
+      report.id = current.seq++;
+      current.operationsReports.push(report);
+      return report;
+    });
+    return json(res, 201, result);
+  }
+  if (route === '/api/operations-analysis/schedule' && req.method === 'POST') {
+    if (req.headers.origin !== origin || !/^application\/json(?:;|$)/i.test(req.headers['content-type'] || ''))
+      return reply(res, 403, '请通过工作台设置分析计划');
+    const body = await requestJson(req, 4096);
+    const accountId = Number(body?.accountId);
+    if (typeof body?.enabled !== 'boolean') return reply(res, 400, '计划参数无效');
+    const { result } = await workspace.write(data => {
+      if (!data.accounts.some(row => row.id === accountId && String(row.platform).toLowerCase() === 'youtube'))
+        throw Object.assign(new Error('账号不存在'), { status: 404 });
+      (data.settings.operationsAnalysis ||= {})[accountId] = { ...(data.settings.operationsAnalysis?.[accountId] || {}), enabled: body.enabled };
+      return data.settings.operationsAnalysis[accountId];
+    });
+    return json(res, 200, result);
+  }
+  const suggestionAction = /^\/api\/operations-analysis\/(\d+)\/suggestions\/(\d+)$/.exec(route);
+  if (suggestionAction && req.method === 'POST') {
+    if (req.headers.origin !== origin || !/^application\/json(?:;|$)/i.test(req.headers['content-type'] || ''))
+      return reply(res, 403, '请通过工作台确认建议');
+    const body = await requestJson(req, 4096);
+    if (!['adopted', 'ignored'].includes(body?.state)) return reply(res, 400, '建议状态无效');
+    if (body.state === 'adopted' && !String(body.prompt || '').trim()) return reply(res, 400, '创作建议不能为空');
+    const { result } = await workspace.write(data => {
+      const report = (data.operationsReports || []).find(row => row.id === Number(suggestionAction[1]));
+      const suggestion = report?.suggestions?.[Number(suggestionAction[2])];
+      if (!suggestion) throw Object.assign(new Error('建议不存在'), { status: 404 });
+      suggestion.state = body.state;
+      if (body.state === 'adopted') suggestion.adoptedPrompt = String(body.prompt || '').trim().slice(0, 3600);
+      suggestion.decidedAt = new Date().toISOString();
+      return suggestion;
+    });
     return json(res, 200, result);
   }
   if (req.method === 'GET' && route === '/api/video/materials') {
@@ -276,14 +487,17 @@ async function handle(req, res) {
     const saved = await workspace.write(current => {
       workspace.worker.preserve(current, data);
       workspace.platforms.preserve(current, data);
+      data.operationsReports = current.operationsReports || [];
+      data.analyticsSnapshots = current.analyticsSnapshots || [];
+      data.reachReports = current.reachReports || [];
       return { replacement: data };
     }, req.headers['if-match'] || '');
     return reply(res, 200, '{"ok":true}', 'application/json', { ETag: saved.etag });
   }
-  const asset = Object.hasOwn(assets, req.url) && assets[req.url];
+  const asset = Object.hasOwn(assets, route) && assets[route];
   if (req.method === 'GET' && asset) {
-    const headers = req.url.startsWith('/assets/orin-login-') ? { 'Cache-Control': 'public, max-age=86400' } : {};
-    if (req.url === '/excel-import-worker.js') headers['Content-Security-Policy'] =
+    const headers = route.startsWith('/assets/orin-login-') ? { 'Cache-Control': 'public, max-age=86400' } : {};
+    if (route === '/excel-import-worker.js') headers['Content-Security-Policy'] =
       "default-src 'none'; script-src 'self'; worker-src blob:";
     return reply(res, 200, await fs.readFile(path.join(__dirname, asset[0])), asset[1], headers);
   }
@@ -402,10 +616,38 @@ async function start() {
       try {
         const collectors = team ? team.memberIds().map(id => memberWorkspace(id).platforms) : [localPlatformSync];
         for (const collector of collectors) await collector.tick().catch(() => console.error('运营数据后台同步失败'));
+        const spaces = team ? team.memberIds().map(id => memberWorkspace(id)) : [{ read: readData, write: transact }];
+        for (const space of spaces) await tickOperationsReports(space).catch(() => console.error('AI 运营定期分析失败'));
       } finally { platformTickRunning = false; }
     }
     setInterval(tickPlatforms, 60_000).unref();
     tickPlatforms();
   });
+}
+async function tickOperationsReports(space) {
+  const { data } = await space.read();
+  for (const [key, plan] of Object.entries(data.settings?.operationsAnalysis || {})) {
+    const accountId = Number(key);
+    if (!plan.enabled || !data.settings?.platformSync?.[accountId]?.analyticsEnabled ||
+        data.settings.platformSync[accountId].analyticsSync?.status !== 'synced' ||
+        Date.now() - Date.parse(plan.attemptedAt || 0) < 7 * 86400000) continue;
+    await space.write(current => { current.settings.operationsAnalysis[accountId].attemptedAt = new Date().toISOString(); return true; });
+    try {
+      const endDate = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+      const startDate = new Date(Date.now() - 90 * 86400000).toISOString().slice(0, 10);
+      const report = await generateReport(data, accountId, startDate, endDate);
+      await space.write(current => {
+        current.operationsReports ||= [];
+        report.id = current.seq++;
+        current.operationsReports.push(report);
+        return true;
+      });
+    } catch (problem) {
+      await space.write(current => {
+        current.settings.operationsAnalysis[accountId].error = problem.status ? problem.message : '定期分析暂时失败';
+        return true;
+      });
+    }
+  }
 }
 start().catch(error => { console.error(error.message); process.exitCode = 1; });

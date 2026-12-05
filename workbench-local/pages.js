@@ -143,6 +143,10 @@ async function removeRecord(key, id, confirmed = false) {
   const [label] = editorDefinitions[key];
   const name = row.title || row.name || row.label || row.date;
   if (!confirmed && !confirm('确认删除' + label + (name ? '「' + name + '」' : '') + '？')) return false;
+  if (key === 'accounts' && isTikTokAccount(row)) {
+    const response = await fetch('/api/tiktok/connect/' + id, { method: 'DELETE' });
+    if (!response.ok) throw new Error(await response.text());
+  }
   await persist(next => {
     next[key] = next[key].filter(record => record.id !== id);
     if (key === 'accounts' && next.settings.platformSync) delete next.settings.platformSync[id];
@@ -205,8 +209,9 @@ function detailDialog(title, body, footer = '') {
 }
 
 const platformSyncMethods = { link: '仅保存主页', 'youtube-public': 'YouTube 公开订阅',
-  'youtube-official': 'YouTube 官方只读授权', 'public-embed': '公开内容检查' };
+  'youtube-official': 'YouTube 官方只读授权', 'tiktok-official': 'TikTok 官方只读授权', 'public-embed': '公开内容检查' };
 const isYouTubeAccount = row => ['youtube','yt'].includes(String(row?.platform || '').trim().toLowerCase());
+const isTikTokAccount = row => String(row?.platform || '').trim().toLowerCase() === 'tiktok';
 
 async function accountRequest(endpoint, command) {
   const response = await fetch(endpoint, command ? {
@@ -251,14 +256,17 @@ actions.confirmAccountRemoval = id => {
 };
 
 function accountFollowers(row) {
+  if (row.officialMetrics?.source === 'youtube-official' && row.officialMetrics.followers != null)
+    return { followers: row.officialMetrics.followers, source: 'YouTube 官方' };
   const connection = data.settings.platformSync?.[row.id];
   const latest = connection?.latest;
   const profile = connection?.profile;
-  const platformFollowers = latest?.source === 'youtube-official' && latest.collectedAt >= (profile?.sampledAt || '')
+  const official = ['youtube-official','tiktok-official'].includes(latest?.source);
+  const platformFollowers = official && latest.collectedAt >= (profile?.sampledAt || '')
     ? latest.followers : profile?.followers;
   const lastDaily = newest(data.dailyStats.filter(item => item.account_id === row.id && item.followers_total != null))[0];
   const followers = platformFollowers ?? lastDaily?.followers_total ?? row.followers;
-  return { followers, source: platformFollowers != null ? 'YouTube' :
+  return { followers, source: platformFollowers != null ? row.platform :
     lastDaily ? '运营记录' : row.followers != null ? '历史录入' : '' };
 }
 
@@ -271,6 +279,10 @@ actions.addAccount = () => accountWizard('新增账号', `
   <div class="account-add-options">
     <button type="button" data-action="newYoutubeAccount" class="account-add-option account-add-main">
       ${platformBadge('YouTube', true)}<span><strong>连接 YouTube</strong><small>通过 Google 授权，自动带入频道资料和可读取的粉丝数。</small></span>
+      <span aria-hidden="true">›</span>
+    </button>
+    <button type="button" data-action="newTikTokAccount" class="account-add-option">
+      ${platformBadge('TikTok', true)}<span><strong>连接 TikTok</strong><small>通过 TikTok 官方授权，读取账号及公开视频数据。</small></span>
       <span aria-hidden="true">›</span>
     </button>
     <button type="button" data-action="accountFromLink" class="account-add-option">
@@ -295,6 +307,52 @@ actions.newYoutubeAccount = async () => {
   }
   accountWizard('连接 YouTube', `<p class="sub">${h(info.reason)}</p>
     <div class="row form-actions">${button('返回', 'addAccount')}${button('粘贴主页链接', 'accountFromLink', '', 'primary')}</div>`, () => {});
+};
+actions.newTikTokAccount = async () => {
+  const endpoint = '/api/tiktok/connect/new';
+  const info = await accountRequest(endpoint);
+  if (!info.browserAvailable) {
+    accountWizard('连接 TikTok', `<p class="sub">${h(info.reason)}</p>
+      <div class="row form-actions">${button('返回', 'addAccount')}${button('粘贴主页链接', 'accountFromLink', '', 'primary')}</div>`, () => {});
+    return;
+  }
+  const destination = new URL((await accountRequest(endpoint, {})).url);
+  if (destination.origin !== 'https://www.tiktok.com') throw new Error('TikTok 授权地址无效');
+  location.assign(destination.href);
+};
+actions.connectTikTok = async id => {
+  const record = account(id);
+  if (!isTikTokAccount(record)) throw new Error('请选择 TikTok 账号');
+  const destination = new URL((await accountRequest('/api/tiktok/connect/' + id, {})).url);
+  if (destination.origin !== 'https://www.tiktok.com') throw new Error('TikTok 授权地址无效');
+  location.assign(destination.href);
+};
+actions.manageTikTok = async id => {
+  const record = account(id);
+  if (!isTikTokAccount(record)) throw new Error('请选择 TikTok 账号');
+  const response = await fetch('/api/tiktok/connect/' + id);
+  if (!response.ok) throw new Error(await response.text());
+  const auth = await response.json();
+  const sync = data.settings.platformSync?.[id];
+  detailDialog('管理 TikTok · ' + record.name,
+    `<p class="sub">${h(auth.connected ? '已通过 TikTok 官方授权连接。' : auth.browserAvailable ?
+      '尚未授权。连接后可自动读取账号和公开视频数据。' : auth.reason)}</p>` +
+    `<p class="sub">${h(sync?.method === 'tiktok-official' ? platformSyncStatus(sync) + ' · 最近采集 ' + platformSyncTime(sync) :
+      '当前仅保存主页，尚无官方数据回传。')}</p>` +
+    '<p class="sub">当前连接仅用于数据读取；自动发布需要另行取得 TikTok 发布权限和应用审核。</p>',
+    (auth.browserAvailable ? button(auth.connected ? '重新授权' : '前往 TikTok 授权', 'connectTikTok', id, 'primary') : '') +
+    (auth.connected ? button('立即同步', 'refreshTikTok', id) + button('解除授权', 'disconnectTikTok', id) : ''));
+};
+actions.refreshTikTok = async id => { await platformSyncRequest(id, { action: 'sync' }); await reloadAccountData(); actions.accountDetail(id); };
+actions.disconnectTikTok = async id => {
+  const record = account(id);
+  if (!isTikTokAccount(record) || !confirm(`解除「${record.name}」的 TikTok 授权？本机令牌将删除。`)) return;
+  const response = await fetch('/api/tiktok/connect/' + id, { method: 'DELETE' });
+  if (!response.ok) throw new Error(await response.text());
+  const result = await response.json();
+  await reloadAccountData();
+  status(result.platformRevoked ? 'TikTok 官方授权已撤销，本机令牌已删除。' :
+    '本机 TikTok 令牌已删除，平台侧撤销未确认；请在 TikTok 账号设置中检查已连接应用。');
 };
 async function reloadAccountData() {
   const snapshot = await fetch('/api/data');
@@ -331,6 +389,7 @@ actions.accountFromLink = () => accountWizard('粘贴主页链接', `
     <div class="account-add-field">${fieldMarkup(required('name', '账号名称'), profile.name)}</div>
     <p class="sub">${h(profile.warning || (profile.method === 'youtube-public' ?
       '将同步公开订阅中的近期视频。粉丝数需连接 YouTube。' :
+      profile.platform === 'TikTok' ? '将先保存主页。之后可通过「管理 TikTok」完成官方授权并同步数据。' :
       '将保存主页链接。运营数据可导入，自动采集暂未接通。'))}</p>
     <div class="row form-actions">${button('返回', 'accountFromLink')}<button class="primary">保存账号</button></div>`, async edit => {
     const { id } = await accountRequest(accountOnboarding, { action: 'add', url: profile.url, name: edit.elements.name.value });
@@ -418,10 +477,36 @@ actions.manageYoutube = async id => {
     '<section><h3>数据同步</h3><p class="sub">' + h(sync
       ? platformSyncStatus(sync) + ' · ' + (platformSyncMethods[sync.method] || '未设置来源')
       : '尚未设置数据来源。可选择公开订阅、官方只读读取或仅保存主页。') +
-    '</p><div class="row form-actions">' + button('设置数据同步', 'platformSync', record.id) + '</div></section></div>');
+    '</p><div class="row form-actions">' + button('设置数据同步', 'platformSync', record.id) + '</div></section>' +
+    '<section><h3>Analytics 深度数据</h3><p class="sub">' + h(authorization.analyticsConnected
+      ? (sync?.analyticsSync?.status === 'synced' ? '已授权 · 最近同步 ' + sync.analyticsSync.lastSuccessAt : '已授权 · ' + (sync?.analyticsSync?.error || '等待同步'))
+      : '未授权。仅申请 yt-analytics.readonly，不申请收益权限。') + '</p><div class="row form-actions">' +
+    button(authorization.analyticsConnected ? '重新授权 Analytics' : '授权 Analytics', 'connectAnalytics', record.id) +
+    (authorization.analyticsConnected ? button('刷新深度数据', 'refreshAnalytics', record.id) + button('补拉近一年', 'backfillAnalytics', record.id) : '') +
+    '</div></section><section><h3>Reach 缩略图数据</h3><p class="sub">' + h(sync?.reachSync?.status === 'synced' || sync?.reachSync?.status === 'up-to-date'
+      ? '官方报表最近处理：' + (sync.reachSync.lastSuccessAt || sync.reachSync.attemptedAt) +
+        ' · 已发现 ' + (sync.reachSync.availableReportCount ?? sync.reachSync.result?.reports ?? 0) + ' 份报表' +
+        (record.reach ? ' · 数据日期 ' + record.reach.startDate + '—' + record.reach.endDate : '')
+      : sync?.reachSync?.error || '等待官方报表。Reporting API 首次创建任务后需等待平台生成文件。') +
+    '</p><div class="row form-actions">' + (authorization.analyticsConnected ? button('刷新 Reach 报表', 'refreshReach', record.id) +
+      button('补拉可用报表', 'backfillReach', record.id) : '') + '</div></section></div>');
 };
+actions.connectAnalytics = async id => {
+  const record = account(id);
+  if (!isYouTubeAccount(record)) throw new Error('请选择 YouTube 账号');
+  const response = await fetch('/api/youtube/analytics/' + id, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  if (!response.ok) throw new Error(await response.text());
+  const locationUrl = new URL((await response.json()).url);
+  if (locationUrl.origin !== 'https://accounts.google.com') throw new Error('Google 授权地址无效');
+  location.assign(locationUrl.href);
+};
+actions.refreshAnalytics = async id => { await platformSyncRequest(id, { action: 'analytics-sync' }); actions.accountDetail(id); };
+actions.backfillAnalytics = async id => { await platformSyncRequest(id, { action: 'analytics-backfill' }); actions.accountDetail(id); };
+actions.refreshReach = async id => { await platformSyncRequest(id, { action: 'reach-sync' }); actions.accountDetail(id); };
+actions.backfillReach = async id => { await platformSyncRequest(id, { action: 'reach-backfill' }); actions.accountDetail(id); };
 function platformSyncStatus(row) {
   if (row.status === 'link-only') return '已保存主页';
+  if (row.status === 'authorization-required') return '授权已失效，需重新连接';
   if (row.status === 'failed') return '最近同步失败';
   if (!row.latest) return '等待首次成功同步';
   return row.method === 'public-embed' ? '公开视频可嵌入' : '已读取平台数据';
@@ -449,18 +534,22 @@ function platformSyncDetails(id) {
   const videos = sample?.videos || [];
   const history = row.history || [];
   const previousViews = history.at(-2)?.videoViews || {};
+  const tiktok = row.method === 'tiktok-official';
   const details = '<p class="sub">' + h([platformSyncStatus(row), platformSyncMethods[row.method], row.automatic ? '定时同步已开启' : '手动同步', '最近成功采集 ' + platformSyncTime(row)].join(' · ')) + '</p>' +
     (row.error ? '<p class="form-error">' + h(row.error) + '</p>' : '') +
     (sample?.availability ? '<p class="sub">此次只验证了公开视频可嵌入，平台未返回运营指标。</p>' : '') +
-    (sample && !sample.availability ? statsStrip([['粉丝',value(sample.followers)],['公开视频总数',value(sample.videoCount)],['频道累计播放',value(sample.channelViews)]]) : '') +
-    (videos.length ? table(['近期视频','发布时间','播放','播放较前次','点赞','评论'], videos.map(v => [
+    (sample && !sample.availability ? statsStrip([['粉丝',value(sample.followers)],['公开视频总数',value(sample.videoCount)],
+      ...(tiktok ? [] : [['频道累计播放',value(sample.channelViews)]])]) : '') +
+    (videos.length ? table(['近期视频','发布时间','播放','播放较前次','点赞','评论',...(tiktok ? ['分享'] : [])], videos.map(v => [
       '<a href="' + h(safeUrl(v.url)) + '" target="_blank" rel="noopener noreferrer">' + h(v.title) + '</a>',
       h(v.publishedAt?.slice(0,10) || '—'),value(v.views),
-      value(v.views != null && previousViews[v.id] != null ? v.views - previousViews[v.id] : null),value(v.likes),value(v.comments)])) : '') +
-    (history.length && row.method === 'youtube-official' ? '<h3>每日快照</h3>' + table(['日期（上海）','粉丝','较上次变化','公开视频总数','频道累计播放'],history.map((r,i) =>
+      value(v.views != null && previousViews[v.id] != null ? v.views - previousViews[v.id] : null),value(v.likes),value(v.comments),
+      ...(tiktok ? [value(v.shares)] : [])])) : '') +
+    (history.length && ['youtube-official','tiktok-official'].includes(row.method) ? '<h3>每日快照</h3>' + table(
+      ['日期（上海）','粉丝','较上次变化','公开视频总数',...(tiktok ? [] : ['频道累计播放'])],history.map((r,i) =>
       [h(r.date),value(r.followers),value(r.followers != null && history[i-1]?.followers != null ? r.followers-history[i-1].followers : null),
-       value(r.videoCount),value(r.channelViews)]).reverse()) : '');
-  return panel('平台同步', details, '', button('管理连接','platformSync',id));
+       value(r.videoCount),...(tiktok ? [] : [value(r.channelViews)])]).reverse()) : '');
+  return panel('平台同步', details, '', button('管理连接',tiktok ? 'manageTikTok' : 'platformSync',id));
 }
 async function platformSyncRequest(id, command) {
   if (saving) throw new Error('正在保存，请稍后再试。');
@@ -533,15 +622,34 @@ actions.platformSync = id => {
 actions.accountDetail = id => {
   const row = account(id);
   if (!row) throw new Error('这个账号已经不存在。');
+  const officialTikTok = data.settings.platformSync?.[id]?.method === 'tiktok-official' ?
+    data.settings.platformSync[id].latest : null;
   const videos = data.videos.filter(video => video.account_id === row.id);
+  const external = (data.externalVideos || []).filter(video => video.account_id === row.id);
   const schedule = newest(data.tasks.filter(task => task.account_id === row.id && task.status !== 'done')).reverse();
   detailDialog(row.name, `<div class="record-meta">${platformBadge(row.platform)}${regionBadge(row.region)}${badge(tierNames[row.tier])}</div>
-    ${statsStrip([['粉丝数', followersLabel(row, exactNumber)], ['视频总播放', exactNumber(sum(videos, 'plays'))]])}
+    ${statsStrip([['粉丝数', followersLabel(row, exactNumber)], ['频道累计播放', row.officialMetrics?.channelViews == null ? '—' : exactNumber(row.officialMetrics.channelViews)],
+      ['频道视频数', officialTikTok?.videoCount ?? row.officialMetrics?.videoCount ?? '—'], ['已记录视频播放', exactNumber(sum(videos, 'plays'))]])}
+    ${row.analytics ? panel('Analytics 观看表现', statsStrip([['统计周期', h(row.analytics.startDate + ' — ' + row.analytics.endDate)],
+      ['观看时长', row.analytics.watchMinutes == null ? '—' : exactNumber(row.analytics.watchMinutes) + ' 分钟'],
+      ['平均观看时长', row.analytics.averageViewDurationSec == null ? '—' : Number(row.analytics.averageViewDurationSec).toFixed(1) + ' 秒'],
+      ['平均观看百分比', percent(row.analytics.averageViewPercentage, 1)]]), 'YouTube Analytics 官方报告 · ' + h(row.analytics.collectedAt)) :
+      isYouTubeAccount(row) ? '<p class="sub">Analytics 未授权或暂无报告数据。</p>' : ''}
+    ${row.reach ? panel('Reach 缩略图表现', statsStrip([['报表日期', h(row.reach.startDate + ' — ' + row.reach.endDate)],
+      ['展示次数', exactNumber(row.reach.impressions)], ['展示点击率', row.reach.ctrFraction == null ? '—' : percent(row.reach.ctrFraction * 100, 2)]]),
+      h(row.reach.source + ' · ' + row.reach.ctrMethod + ' · ' + row.reach.collectedAt)) :
+      isYouTubeAccount(row) ? '<p class="sub">Reach 官方报表尚无可用数据；请在「管理 YouTube」查看同步状态。</p>' : ''}
     ${row.note ? '<p class="sub">' + h(row.note) + '</p>' : ''}${row.monetization ? '<p class="sub">变现路径：' + h(row.monetization) + '</p>' : ''}
     ${panel('待完成排期', list(schedule.slice(0, 4).map(task => editButton(shortDate(task.date) + ' · ' + task.title, 'tasks', task.id, 'text-button'))))}
     ${panel('最近回填', list(newest(videos).slice(0, 4).map(video => button(shortDate(video.date) + ' · ' + video.title, 'videoDetail', video.id, 'text-button'))))}
+    ${external.length ? panel('未匹配的频道视频', table(['视频', '平台 ID', '官方播放'], external.slice(0, 20).map(video =>
+      [h(video.title), h(video.platformVideoId), video.officialMetrics?.views == null ? '—' : exactNumber(video.officialMetrics.views)])),
+      '独立记录，未关联任何 ORIN 视频。') : ''}
     ${platformSyncDetails(row.id)}`,
-    button('删除账号', 'confirmAccountRemoval', row.id, 'record-delete') + button('查看账号复盘', 'accountReview', row.id) + editButton('编辑账号', 'accounts', row.id, 'primary'));
+    button('删除账号', 'confirmAccountRemoval', row.id, 'record-delete') + button('查看账号复盘', 'accountReview', row.id) +
+    (isYouTubeAccount(row) ? button('管理 Analytics 授权', 'manageYoutube', row.id) : '') +
+    (isTikTokAccount(row) ? button('管理 TikTok', 'manageTikTok', row.id) : '') +
+    editButton('编辑账号', 'accounts', row.id, 'primary'));
 };
 
 actions.accountReview = id => {
@@ -556,10 +664,30 @@ actions.accountReview = id => {
 actions.videoDetail = id => {
   const row = data.videos.find(video => video.id === Number(id));
   if (!row) throw new Error('这条视频已经不存在。');
+  const videoId = /^[\w-]{11}$/.test(row.youtubeVideoId || '') ? row.youtubeVideoId : '';
+  const publication = videoId && data.reviewQueue.find(item => item.account_id === row.account_id &&
+    (item.platformVideoId === videoId || item.youtube?.id === videoId));
   detailDialog(row.title,
     `<div class="sub row">${accountCell(row.account_id)}<span>${h(row.date)}${row.duration_sec == null ? '' : ' · ' + h(row.duration_sec) + ' 秒'}</span></div>
-    ${statsStrip([['播放', exactNumber(row.plays)], ...interactionKeys.map((key, i) => [interactionNames[i], exactNumber(row[key])]), ['涨粉', exactNumber(row.new_followers)],
+    ${videoId ? '<div class="video-screen video-screen-wide video-youtube-player"><iframe title="' + h(row.title) + '" src="https://www.youtube-nocookie.com/embed/' + videoId + '" referrerpolicy="origin" loading="lazy" allowfullscreen></iframe></div><p><a href="https://www.youtube.com/watch?v=' + videoId + '" target="_blank" rel="noopener noreferrer">在 YouTube 播放 / 跳转</a> · 视频 ID ' + h(videoId) + '</p>' : ''}
+    ${publication?.description ? '<p class="sub">简介：' + h(publication.description) + '</p>' : ''}
+    ${publication?.tags?.length ? '<p class="sub">标签：' + h(publication.tags.join(' · ')) + '</p>' : ''}
+    ${statsStrip([['播放', exactNumber(metricValue(row, 'plays'))], ...interactionKeys.map((key, i) => [interactionNames[i], exactNumber(metricValue(row, key))]), ['涨粉', exactNumber(row.new_followers)],
       ['2 秒留存', percent(row.retention_2s, 2)], ['5 秒留存', percent(row.retention_5s, 2)], ['完播率', percent(row.completion_rate, 2)], ['平均观看', row.avg_watch_sec == null ? '—' : Number(row.avg_watch_sec).toFixed(2) + ' 秒'], ['封面点击率', percent(row.ctr, 2)]])}
+    ${row.analytics ? panel('Analytics 深度数据', statsStrip([['观看时长', row.analytics.watchMinutes == null ? '—' : exactNumber(row.analytics.watchMinutes) + ' 分钟'],
+      ['平均观看时长', row.analytics.averageViewDurationSec == null ? '—' : Number(row.analytics.averageViewDurationSec).toFixed(1) + ' 秒'],
+      ['平均观看百分比', percent(row.analytics.averageViewPercentage, 1)]]),
+      h(row.analytics.startDate + ' — ' + row.analytics.endDate + ' · ' + row.analytics.source + ' · ' + row.analytics.collectedAt)) :
+      account(row.account_id)?.platform === 'YouTube' ? '<p class="sub">Analytics 未授权或该视频暂无报告数据。</p>' : ''}
+    ${row.reach ? panel('官方缩略图展示', statsStrip([['报表日期', h(row.reach.startDate + ' — ' + row.reach.endDate)],
+      ['展示次数', exactNumber(row.reach.impressions)], ['展示点击率', row.reach.ctrFraction == null ? '—' : percent(row.reach.ctrFraction * 100, 2)]]),
+      h(row.reach.source + ' · ' + row.reach.ctrMethod + ' · ' + row.reach.collectedAt)) :
+      account(row.account_id)?.platform === 'YouTube' ? '<p class="sub">官方 Reach 报表尚无该视频的展示和点击率数据。</p>' : ''}
+    ${row.retentionAnalytics?.points?.length ? panel('观众留存', '<ol>' + row.retentionAnalytics.points.filter((_, i) => i % 10 === 0).map(point =>
+      '<li>视频进度 ' + Math.round(point.elapsedRatio * 100) + '% · 观看比例 ' + percent(point.audienceWatchRatio == null ? null : point.audienceWatchRatio * 100, 1) + '</li>').join('') + '</ol>',
+      '按视频进度采样，观看比例可能超过 100%；不自动推断流失原因。') : ''}
+    ${row.analyticsDaily?.days?.length ? panel('每日观看与互动趋势', '<div class="table-wrap"><table><thead><tr><th>日期</th><th>播放</th><th>点赞</th><th>评论</th><th>观看分钟</th></tr></thead><tbody>' + row.analyticsDaily.days.map(day => '<tr><td>' + h(day.date) + '</td><td>' + exactNumber(day.views) + '</td><td>' + exactNumber(day.likes) + '</td><td>' + exactNumber(day.comments) + '</td><td>' + exactNumber(day.watchMinutes) + '</td></tr>').join('') + '</tbody></table></div>', 'YouTube Analytics 官方日维度报告') : ''}
+    ${row.officialMetrics ? '<p class="sub">YouTube 官方同步 · 视频 ID ' + h(row.officialMetrics.platformVideoId) + ' · 采集于 ' + h(row.officialMetrics.collectedAt) + '；原补录值保留在编辑记录中。</p>' : ''}
     ${row.note ? '<p class="sub">' + h(row.note) + '</p>' : ''}`,
     editButton('编辑视频数据', 'videos', row.id, 'primary'));
 };
@@ -595,7 +723,7 @@ renderers.accounts = () => {
   if (!visible.some(row => String(row.id) === recentActivityAccount)) recentActivityAccount = '';
   const activityAccounts = new Set(visible.filter(row => !recentActivityAccount || String(row.id) === recentActivityAccount).map(row => row.id));
   const activities = newest(data.videos.filter(row => activityAccounts.has(row.account_id))).slice(0, 6).map(row =>
-    `<div class="row activity-row">${accountCell(row.account_id)}${button(row.title, 'videoDetail', row.id, 'text-button')}<span class="muted">${shortDate(row.date)} · 播放 ${exactNumber(row.plays)}</span></div>`);
+    `<div class="row activity-row">${accountCell(row.account_id)}${button(row.title, 'videoDetail', row.id, 'text-button')}<span class="muted">${shortDate(row.date)} · 播放 ${exactNumber(metricValue(row, 'plays'))}</span></div>`);
   const grouped = Object.entries({ ...regionNames, other: '未分类' }).map(([key, label]) => {
     const rows = visible.filter(row => (regionNames[row.region] ? row.region : 'other') === key);
     if (!rows.length) return '';
@@ -605,7 +733,7 @@ renderers.accounts = () => {
       `<article class="account-card" aria-label="${h(row.name)}" style="${platformStyle(row.platform)}"><header class="account-card-head">${platformBadge(row.platform, true)}<div><h2>${h(row.name)}</h2><div class="row">${h(row.platform)}${badge(tierNames[row.tier])}</div></div></header>
       <dl class="account-numbers"><div><dt>粉丝数${accountFollowers(row).source ? '<small>' + h(accountFollowers(row).source) + '</small>' : ''}</dt><dd>${followersLabel(row)}</dd></div></dl>
       ${row.monetization || row.note ? `<div class="account-note">${row.monetization ? '<p>' + h(row.monetization) + '</p>' : ''}${row.note ? '<p class="muted">' + h(row.note) + '</p>' : ''}</div>` : ''}
-      <footer class="account-card-actions">${button('查看详情', 'accountDetail', row.id)}${isYouTubeAccount(row) ? button('管理 YouTube', 'manageYoutube', row.id) : ['tiktok','instagram','facebook'].includes(row.platform.toLowerCase()) ? button('关联主页', 'platformSync', row.id) : ''}${button('删除账号', 'confirmAccountRemoval', row.id, 'record-delete')}</footer></article>`).join('') + '</div>'}</section>`;
+      <footer class="account-card-actions">${button('查看详情', 'accountDetail', row.id)}${isYouTubeAccount(row) ? button('管理 YouTube', 'manageYoutube', row.id) : isTikTokAccount(row) ? button('管理 TikTok', 'manageTikTok', row.id) : ['instagram','facebook'].includes(row.platform.toLowerCase()) ? button('关联主页', 'platformSync', row.id) : ''}${button('删除账号', 'confirmAccountRemoval', row.id, 'record-delete')}</footer></article>`).join('') + '</div>'}</section>`;
   }).join('');
   return heading(records.length + ' 个账号', '连接平台账号，查看同步状态和运营数据。', button('＋ 新增账号', 'addAccount', '', 'primary')) +
     `<div class="row filters">${Object.entries(groups).map(([key, name]) => chip(name, 'accountFilter', key, key === accountFilter)).join('')}</div>` +
@@ -767,17 +895,32 @@ function youtubeVideoId(url) {
   return /^[\w-]{11}$/.test(id) ? id : '';
 }
 
+function materialPlayerSource(url) {
+  const source = safeUrl(url);
+  if (!source) return null;
+  const youtubeId = youtubeVideoId(source);
+  if (youtubeId) return { source, platform: 'YouTube', kind: 'iframe', embed: `https://www.youtube.com/embed/${youtubeId}?autoplay=1&rel=0` };
+  const parsed = new URL(source);
+  const host = parsed.hostname.replace(/^www\./, '');
+  if (host === 'tiktok.com' || host === 'm.tiktok.com') {
+    const id = (parsed.pathname.match(/\/(?:video|player\/v1)\/(\d+)(?:\/|$)/) || [])[1];
+    if (id) return { source, platform: 'TikTok', kind: 'iframe', portrait: true, embed: `https://www.tiktok.com/player/v1/${id}?autoplay=1` };
+  }
+  if (/\.mp4$/i.test(parsed.pathname)) return { source, platform: '原视频', kind: 'video' };
+  return null;
+}
+
 function materialPreview(row) {
   const source = safeUrl(row.url);
-  const id = youtubeVideoId(source);
+  const player = materialPlayerSource(source);
   const platform = row.platform || '素材';
   const placeholder = `<span class="material-thumb-ph" aria-hidden="true">${platformIcon(platform)}<span>${h(platform)}</span></span>`;
   const coverSource = materialCoverSource(row);
   const cover = coverSource && materialCoverResults.get(coverSource) !== 'unavailable'
     ? `<img class="material-thumb" src="${h(coverSource)}" alt="" loading="lazy" data-thumb-fallback="1">` : '';
-  const body = placeholder + cover + `<span class="material-thumb-play-overlay" aria-hidden="true">${id ? '▶' : '↗'}</span>`;
-  const label = (id ? '播放视频：' : '打开原网页：') + (row.title || '');
-  if (id) return `<button type="button" class="material-preview" data-action="playMaterial" data-value="${h(id)}" data-platform="${h(row.platform || '')}" aria-label="${h(label)}">${body}</button>`;
+  const body = placeholder + cover + `<span class="material-thumb-play-overlay" aria-hidden="true">${player ? '▶' : '↗'}</span>`;
+  const label = (player ? '播放视频：' : '打开原网页：') + (row.title || '');
+  if (player) return `<button type="button" class="material-preview" data-action="playMaterial" data-value="${h(source)}" data-platform="${h(row.platform || '')}" aria-label="${h(label)}">${body}</button>`;
   if (source) return `<a class="material-preview" href="${h(source)}" target="_blank" rel="noopener noreferrer" data-platform="${h(row.platform || '')}" aria-label="${h(label)}">${body}</a>`;
   return `<span class="material-preview material-preview-static">${body}</span>`;
 }
@@ -1006,10 +1149,25 @@ function ensureMaterialPlayer() {
   return dialog;
 }
 
-actions.playMaterial = id => {
-  if (!/^[\w-]{11}$/.test(String(id || ''))) return;
+actions.playMaterial = url => {
+  const player = materialPlayerSource(url);
+  if (!player) return;
+  const item = mergedLibraryItems().find(entry => safeUrl(materialDisplayRow(entry).url) === player.source);
+  const row = item ? materialDisplayRow(item) : {};
+  const sheet = item?.sheet || {};
+  const local = item?.local || {};
+  const fields = [
+    ['平台', row.platform], ['频道', sheet.channel], ['分类', row.direction || sheet.category],
+    ['发布时间', sheet.publishedAt], ['收录日期', row.date], ['播放量', sheet.views ? compactViews(sheet.views).short : ''],
+    ['素材状态', local.id ? materialStatuses[local.status || 'pool'] : '未入库']
+  ].filter(([, value]) => value && value !== '—' && value !== '未知');
   const dialog = ensureMaterialPlayer();
-  dialog.innerHTML = `<header class="material-player-head"><strong>视频预览</strong><div class="row"><a class="text-button" href="https://www.youtube.com/watch?v=${h(id)}" target="_blank" rel="noopener noreferrer">在 YouTube 打开 ↗</a><button type="button" class="material-player-close" data-action="closeMaterialPlayer" aria-label="关闭视频预览">×</button></div></header><div class="material-player-frame"><iframe src="https://www.youtube-nocookie.com/embed/${h(id)}?autoplay=1&amp;rel=0" title="视频预览" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen></iframe></div>`;
+  dialog.classList.toggle('is-portrait', !!player.portrait);
+  const content = player.kind === 'video'
+    ? `<video src="${h(player.source)}" controls autoplay playsinline preload="metadata"></video>`
+    : `<iframe src="${h(player.embed)}" title="${h(player.platform)} 视频预览" referrerpolicy="origin" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen></iframe>`;
+  const details = `<aside class="material-player-info"><span class="material-player-eyebrow">素材信息</span><h2>${h(row.title || '视频素材')}</h2>${sheet.originalTitle && sheet.originalTitle !== row.title ? `<p class="material-player-original">${h(sheet.originalTitle)}</p>` : ''}<dl>${fields.map(([name, value]) => `<div><dt>${h(name)}</dt><dd>${h(value)}</dd></div>`).join('')}</dl>${local.hook ? `<div class="material-player-note"><strong>素材备注</strong><p>${h(local.hook)}</p></div>` : ''}<div class="material-analysis-note"><strong>视频拆解</strong><p>现有引擎支持对已取得的视频文件进行拆解。素材库链接与付费结账尚未接通，此处暂不提供付费操作。</p></div></aside>`;
+  dialog.innerHTML = `<header class="material-player-head"><strong>视频预览</strong><div class="row"><a class="text-button" href="${h(player.source)}" target="_blank" rel="noopener noreferrer">在${h(player.platform)}打开 ↗</a><button type="button" class="material-player-close" data-action="closeMaterialPlayer" aria-label="关闭视频预览">×</button></div></header><div class="material-player-layout"><div class="material-player-main"><div class="material-player-frame">${content}</div><p class="material-player-hint">若播放器空白或连接超时，请使用右上角入口在原平台观看；站内播放受平台和当前网络限制。</p></div>${details}</div>`;
   dialog.showModal();
 };
 actions.closeMaterialPlayer = () => $('material-player')?.close();
@@ -1077,7 +1235,7 @@ renderers.materials = () => {
   const categoryChips = categories.length
     ? `<div class="row filters material-category-chips"><span class="group-label">分类</span>${chip('全部', 'materialCategory', '', !materialCategory)}${categories.map(name => chip(name, 'materialCategory', name, materialCategory === name)).join('')}</div>`
     : '';
-  const header = heading('素材库', 'Google 表格自动刷新；可直接设置状态、编辑或加入排期。点封面预览，点标题打开原网页。', editNew('＋ 新增素材', 'materials'));
+  const header = heading('素材库', 'Google 表格自动刷新；可直接设置状态、编辑或加入排期。可播放视频点封面站内预览，其他素材打开原网页。', editNew('＋ 新增素材', 'materials'));
   const filters = categoryChips +
     `<div class="row filters"><input id="shared-material-search" type="search" aria-label="搜索素材" placeholder="搜索标题、平台、分类、频道或日期" value="${h(sharedSheetQuery)}">${button('立即刷新', 'refreshSharedLibrary')}</div>
     <div class="row filters">${select('平台', 'materialPlatform', platformOptions, materialPlatform)}${select('状态', 'materialStatus', statusOptions, materialStatus)}</div>
@@ -1155,12 +1313,12 @@ function accountReviewOverview() {
   const sync = data.settings.platformSync?.[selected.id];
   const sample = sync?.latest;
   const recorded = data.videos.filter(row => row.account_id === selected.id);
-  const measured = recorded.filter(row => row.plays != null && Number(row.plays) > 0)
-    .sort((left, right) => Number(right.plays) - Number(left.plays));
+  const measured = recorded.filter(row => metricValue(row, 'plays') != null && Number(metricValue(row, 'plays')) > 0)
+    .sort((left, right) => Number(metricValue(right, 'plays')) - Number(metricValue(left, 'plays')));
   const top = measured[0];
   const completion = recorded.filter(row => row.completion_rate != null);
   const observations = [];
-  if (top) observations.push(`已记录视频中，《${top.title}》播放最高（${exactNumber(top.plays)}）。可用相近选题再做一条，比较实际表现。`);
+  if (top) observations.push(`已记录视频中，《${top.title}》播放最高（${exactNumber(metricValue(top, 'plays'))}）。可用相近选题再做一条，比较实际表现。`);
   else observations.push('尚无可比较的单条播放数据；先同步平台数据或回填已发布视频的数据。');
   if (completion.length) observations.push(`${completion.length} 条视频有完播率记录，平均 ${percent(mean(completion, 'completion_rate'))}。`);
   else observations.push('暂无完播率记录，暂不能判断观众在哪段流失。');
@@ -1177,26 +1335,33 @@ function accountReviewOverview() {
     <div class="account-review-head"><h3>${h(selected.name)} · 账号复盘</h3><span class="sub">${h(source)} · ${h(captureNote)}</span></div>
     <div class="two-col">${panel('已记录数据', statsStrip([
       ['粉丝数', followersLabel(selected, exactNumber)], ['视频记录', recorded.length],
-      ['记录内播放', recorded.some(row => row.plays != null) ? exactNumber(sum(recorded, 'plays')) : '—']
+      ['记录内播放', recorded.some(row => metricValue(row, 'plays') != null) ? exactNumber(sum(recorded, 'plays')) : '—']
     ]), '视频记录来自补录或手动回填；不等于平台累计播放。')}
     ${panel('复盘结论', list(observations.map(h)), '依据此账号现有记录生成，缺失指标不作推断。')}</div>
     ${panel('平台最近采集的视频', captures.length ? table(['视频', '发布时间', '播放', '点赞', '评论'], captures) :
       empty(sample?.availability ? '当前只验证了公开视频可嵌入，未取得播放与互动数据。' :
         '尚无平台视频列表。可在账号管理中设置数据同步，或使用下方「回填一条」。'),
-      sample ? '仅显示最近一次成功采集的前 8 条；与下方回填记录分开。' : '平台数据需先成功同步。')}
+      sample ? '官方同步按同账号视频 ID 写入下方已发布记录；未匹配视频保存在独立外部视频记录中。' : '平台数据需先成功同步。')}
   </div>`;
 }
 
 function dashboardReviewDetails() {
   const applies = row => inScope(row) && (!reviewAccount || String(row.account_id) === reviewAccount);
   const videos = newest(data.videos.filter(applies));
-  if (reviewSort !== 'date') videos.sort((a, b) => (b[reviewSort] ?? -Infinity) - (a[reviewSort] ?? -Infinity));
+  if (reviewSort !== 'date') videos.sort((a, b) => (metricValue(b, reviewSort) ?? -Infinity) - (metricValue(a, reviewSort) ?? -Infinity));
   const daily = newest(data.dailyStats.filter(applies));
   const content = {
     videos: () => panel('单条视频数据', table(['视频', '账号', '日期', '播放', '互动', '2 秒留存', '完播率', '涨粉', ''], videos.map(row =>
-      [button(row.title, 'videoDetail', row.id, 'text-button'), accountCell(row.account_id), h(row.date), exactNumber(row.plays), exactNumber(interactionKeys.reduce((n, key) => n + (Number(row[key]) || 0), 0)), percent(row.retention_2s, 2), percent(row.completion_rate, 2), h(row.new_followers ?? '—'), '<div class="row">' + editButton('编辑', 'videos', row.id) + removeButton('videos', row) + '</div>'])), '', editNew('＋ 回填一条', 'videos')),
-    dailyStats: () => panel('每日数据', table(['日期', '账号', '总播放', '投稿', '粉丝总数', '粉丝净增', ''], daily.map(row =>
-      [h(row.date), accountCell(row.account_id), h(row.total_plays), h(row.posts_count ?? '—'), h(row.followers_total ?? '—'), h(row.followers_net ?? '—'), editButton('编辑', 'dailyStats', row.id)])), '', editNew('＋ 记一天', 'dailyStats')),
+      [button(row.title, 'videoDetail', row.id, 'text-button'), accountCell(row.account_id), h(row.date), exactNumber(metricValue(row, 'plays')), exactNumber(interactionKeys.reduce((n, key) => n + (Number(metricValue(row, key)) || 0), 0)), percent(row.retention_2s, 2), percent(row.completion_rate, 2), h(row.new_followers ?? '—'), '<div class="row">' + editButton('编辑', 'videos', row.id) + removeButton('videos', row) + '</div>'])), '', editNew('＋ 回填一条', 'videos')),
+    dailyStats: () => panel('每日数据', table(['日期', '账号', '当天播放', '观看分钟', '互动', '展示次数', '展示点击率', '频道累计播放', '投稿', '粉丝总数', '粉丝净增', '来源', ''], daily.map(row =>
+      [h(row.date), accountCell(row.account_id), row.total_plays == null ? '—' : h(row.total_plays),
+        row.analytics?.watchMinutes == null ? '—' : Number(row.analytics.watchMinutes).toFixed(1),
+        row.analytics ? exactNumber((row.analytics.likes || 0) + (row.analytics.comments || 0) + (row.analytics.shares || 0)) : '—',
+        row.reach ? exactNumber(row.reach.impressions) : '—', row.reach?.ctrFraction == null ? '—' : percent(row.reach.ctrFraction * 100, 2),
+        row.officialSnapshot?.channel_views_cumulative == null ? '—' : exactNumber(row.officialSnapshot.channel_views_cumulative),
+        h(row.posts_count ?? '—'), h(row.officialSnapshot?.followers_total ?? row.followers_total ?? '—'), h(row.followers_net ?? '—'),
+        h(row.analytics ? 'YouTube Analytics' : row.reach ? 'YouTube Reporting' : row.source === 'youtube-official' ? 'YouTube 官方' : row.source || '人工/导入'), editButton('编辑', 'dailyStats', row.id)])),
+      'Analytics 按官方报告日期统计；频道累计播放来自 Data API。', editNew('＋ 记一天', 'dailyStats')),
     reviews: () => {
       const prior = newest(data.reviews.filter(row => !row.weekly && applies(row)));
       return prior.length ? panel('已有复盘记录', list(prior.map(row => `<b>${h(row.title)}</b> · ${shortDate(row.date)}<p>${h(row.note)}</p>${editButton('编辑', 'reviews', row.id)}`)), '', editNew('＋ 新增复盘', 'reviews')) : '';
@@ -1356,33 +1521,4 @@ renderers.automation = () => {
     renderVideoDesk() +
     '<details class="panel video-settings"><summary>平台集成与授权</summary><div class="card-grid">' + youtubeConnectionPanel() + integrationPanel() + '</div></details>' +
     '<details class="panel video-settings"><summary>制作方案</summary><div class="card-grid production-grid">' + plans + '</div></details>';
-};
-
-renderers.pricing = () => {
-  const english = ORIN_I18N.language === 'en';
-  const t = (en, zh) => english ? en : zh;
-  const jobs = data.settings?.localVideo?.jobs || [];
-  const finished = jobs.filter(job => job.state === 'done').length;
-  const styles = data.settings?.orinStyles?.styles || [];
-  const series = data.settings?.localVideo?.schedules || [];
-  const plans = [
-    ['Free', '$0', '3', '1', '—', '1'],
-    ['Creator', '$19', '30', '5', '1', '3'],
-    ['Pro', '$39', '100', '20', '5', '10'],
-    ['Team', t('From $79','起价 $79'), '300', '50', '20', '25']
-  ];
-  return `<section class="pricing-page">${heading(t('Pricing & Usage','套餐与用量'), t('Explore proposed plans for creators and teams. Pricing and limits are being validated; subscriptions are not open.','了解面向创作者和团队的拟议方案。价格与额度仍在验证，暂未开放订阅。'))}
-    <div class="pricing-disclaimer" role="note">${t('Proposed pricing · Not available for purchase','拟议价格 · 暂未开放购买')}</div>
-    <div class="pricing-grid">${plans.map(([name,price,videos,styleCount,seriesCount,channels]) => `<article class="pricing-plan"><h2>${name}</h2><p class="pricing-price">${price}<small>${price === '$0' ? t(' forever',' 永久') : t(' / month',' / 月')}</small></p><dl>
-      <div><dt>${t('Videos / month','每月视频额度')}</dt><dd>${videos} <span>${t('proposed','拟议')}</span></dd></div>
-      <div><dt>${t('Saved styles','已保存风格')}</dt><dd>${styleCount}</dd></div>
-      <div><dt>${t('Recurring series','自动创作系列')}</dt><dd>${seriesCount}</dd></div>
-      <div><dt>${t('Connected channels','运营账号')}</dt><dd>${channels}</dd></div>
-      <div><dt>${t('Team workspace','团队工作区')}</dt><dd>${name === 'Team' ? t('In development','开发中') : '—'}</dd></div>
-    </dl><p class="pricing-soon">${t('Subscription and billing: Coming soon','订阅与支付：即将推出')}</p></article>`).join('')}</div>
-    <section class="pricing-usage"><h2>${t('Your workspace usage','当前工作区用量')}</h2><p>${t('Calculated from actual records. No charges or estimated spending.','仅根据真实记录计算，不显示模拟费用。')}</p><div class="pricing-usage-grid">
-      <div><strong>${jobs.length}</strong><span>${t('Production jobs','制作任务')}</span></div><div><strong>${finished}</strong><span>${t('Completed jobs','已完成任务')}</span></div><div><strong>${styles.length}</strong><span>${t('Saved styles','已保存风格')}</span></div><div><strong>${series.length}</strong><span>${t('Recurring series','自动创作系列')}</span></div><div><strong>${data.accounts.length}</strong><span>${t('Channels','运营账号')}</span></div>
-    </div></section>
-    <p class="pricing-footnote">${t('Plan limits, payments, invoices, and enforcement are not active. Video creation continues under the current workspace rules.','套餐额度限制、支付、订单和账单尚未启用；视频创作继续按当前工作区规则运行。')}</p>
-  </section>`;
 };

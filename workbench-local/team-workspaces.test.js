@@ -32,7 +32,10 @@ test('team sign-in, owner-only migration, shared materials and private media', {
   }
   t.after(async () => { await stop(); await fs.rm(tmp, { recursive: true, force: true }); });
   await fs.mkdir(app);
-  const sources = ['server.js', 'team-workspaces.js', 'sheet-materials.js', 'video-automation.js', 'video-planning.js', 'video-draft.js', 'video-publish-copy.js', 'ai-gateway.js', 'style-studio.js', 'reference-analysis.js', 'rea-video-runner.js', 'production-capabilities.js', 'youtube.js', 'platform-accounts.js', 'index.html'];
+  await fs.mkdir(path.join(app, 'scripts'));
+  await fs.copyFile(path.join(__dirname, 'scripts', 'restore-personal-migration.js'),
+    path.join(app, 'scripts', 'restore-personal-migration.js'));
+  const sources = [...(await fs.readdir(__dirname)).filter(name => name.endsWith('.js')), 'index.html'];
   await Promise.all(sources.map(name => fs.copyFile(path.join(__dirname, name), path.join(app, name))));
   const legacy = JSON.stringify({
     accounts: [{ id: 1, name: 'Owner private account', platform: 'YouTube' }],
@@ -92,6 +95,7 @@ test('team sign-in, owner-only migration, shared materials and private media', {
   assert.equal(registeredOwner.status, 200);
   assert.match(registeredOwner.headers.get('set-cookie'), /HttpOnly; SameSite=Lax/);
   const owner = extract(registeredOwner);
+  assert.equal((await request('/api/team/migration-export')).status, 401);
   assert.equal((await accept(ownerEmail, firstInvite)).status, 403);
   const invitation = await request('/api/team/invite', { cookie: owner, payload: { email: memberEmail } });
   assert.equal(invitation.status, 200);
@@ -99,6 +103,22 @@ test('team sign-in, owner-only migration, shared materials and private media', {
   const registeredMember = await accept(memberEmail, memberInvite);
   assert.equal(registeredMember.status, 200);
   const member = extract(registeredMember);
+  assert.equal((await request('/api/team/migration-export', { cookie: member })).status, 403);
+  const exported = await request('/api/team/migration-export', { cookie: owner });
+  assert.equal(exported.status, 200);
+  const archive = path.join(tmp, 'migration.tar.gz');
+  await fs.writeFile(archive, Buffer.from(await exported.arrayBuffer()));
+  const { restore } = require('./scripts/restore-personal-migration');
+  const destination = path.join(tmp, 'restored-team');
+  const result = await restore(archive, destination);
+  assert.equal(result.owner, ownerEmail);
+  const restoredDb = JSON.parse(await fs.readFile(path.join(destination, 'team.json'), 'utf8'));
+  assert.deepEqual(restoredDb.users.map(row => row.email), [ownerEmail]);
+  assert.deepEqual(restoredDb.sessions, []);
+  assert.equal(restoredDb.workspaces[restoredDb.users[0].id].accounts[0].name, 'Owner private account');
+  assert.equal(await fs.readFile(path.join(destination, 'members', restoredDb.users[0].id,
+    'video-output', output, 'final.mp4'), 'utf8'), 'fixture media bytes');
+  await assert.rejects(restore(archive, destination), /已经存在/);
   assert.equal((await request('/api/team/invite', { cookie: member, payload: { email: 'extra@example.test' } })).status, 403);
   const ownerView = await request('/api/data', { cookie: owner });
   const ownerData = await ownerView.json();

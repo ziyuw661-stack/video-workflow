@@ -10,6 +10,7 @@ const routes = {
   materials: ['素材', 'M1 3h5l2 2h7v9H1Z'],
   accounts: ['账号与数据', 'M6 2a3 3 0 1 0 0 6 3 3 0 0 0 0-6Zm-5 12v-1a5 5 0 0 1 10 0v1Zm11 0v-1a6 6 0 0 0-1-3 4 4 0 0 1 4 4Z'],
   dashboard: ['看板', 'M2 2h5v5H2zM9 2h5v5H9zM2 9h5v5H2zM9 9h5v5H9z'],
+  operations: ['AI 运营分析', 'M2 13V8h3v5Zm5 0V3h3v10Zm5 0V6h3v7Z'],
   review: ['复盘', 'M2 8h3v6H2Zm5-6h3v12H7Zm5 4h2v8h-2Z'],
   revenue: ['变现', 'M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1Zm-.6 2h1.2v1c1.3.2 2 .9 2 1.9H9.3c0-.4-.4-.7-1.1-.7-.7 0-1 .2-1 .6 0 1 3.6.4 3.6 2.8 0 1.2-.9 1.9-2.2 2.1v1.2H7.4v-1.2C6 10.5 5.2 9.7 5.2 8.6h1.4c0 .6.6.9 1.4.9s1.2-.2 1.2-.7c0-1-3.6-.4-3.6-2.8 0-1 .7-1.8 1.8-2Z'],
   pricing: ['套餐与用量', 'M2 3h12v10H2zM4 6h8M4 9h5'],
@@ -25,26 +26,30 @@ const materialStatuses = { pool: '在池中', in_progress: '进行中', used: '�
 const revenueCategories = { incentive: '平台激励·任务', commerce: '带货佣金·小店', ad_share: '广告分成·流量收益', brand: '品牌合作', live_gift: '直播打赏', membership: '会员', paid_content: '付费内容', other: '其他' };
 const queueStatuses = { pending: '待审核', approved: '已通过', rejected: '已打回', published: '已发布' };
 const exportNames = { accounts: '账号表', videos: '视频数据', dailyStats: '每日数据', revenues: '收益记录', tasks: '排期任务', materials: '素材库' };
-const collectionKeys = [...Object.keys(exportNames), 'pool', 'reviews', 'reviewQueue', 'checklist'];
+const collectionKeys = [...Object.keys(exportNames), 'pool', 'reviews', 'reviewQueue', 'checklist', 'operationsReports'];
 const renderers = {};
 const actions = {};
 const $ = id => document.getElementById(id);
 const h = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
-const sum = (rows, key) => rows.reduce((total, row) => total + (Number(row[key]) || 0), 0);
+const metricValue = (row, key) => row?.officialMetrics?.source === 'youtube-official' &&
+  ({ plays: 'views', likes: 'likes', comments: 'comments' })[key] &&
+  row.officialMetrics[({ plays: 'views', likes: 'likes', comments: 'comments' })[key]] != null
+  ? row.officialMetrics[({ plays: 'views', likes: 'likes', comments: 'comments' })[key]] : row?.[key];
+const sum = (rows, key) => rows.reduce((total, row) => total + (Number(metricValue(row, key)) || 0), 0);
 const mean = (rows, key) => {
   const values = rows.filter(row => row[key] !== null && row[key] !== undefined && row[key] !== '');
   return values.length ? sum(values, key) / values.length : null;
 };
 const percent = (value, decimals = 1) => value == null ? '—' : Number(value).toFixed(decimals) + '%';
 const money = value => '¥' + Number(value).toFixed(2);
-const compact = (value, decimals = value >= 100000 ? 0 : 1) => value >= 10000 ? (value / 10000).toFixed(decimals) + '万' : String(Math.round(value));
+const compact = (value, decimals = value >= 100000 ? 0 : 1) => ORIN_I18N.language === 'en' ? new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 }).format(Number(value) || 0) : value >= 10000 ? (value / 10000).toFixed(decimals) + '万' : String(Math.round(value));
 const currentDate = () => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 const dayShift = (date, delta) => {
   const utc = new Date(date + 'T12:00:00Z');
   utc.setUTCDate(utc.getUTCDate() + delta);
   return utc.toISOString().slice(0, 10);
 };
-const shortDate = date => date ? Number(date.slice(5, 7)) + '月' + Number(date.slice(8, 10)) + '日' : '—';
+const shortDate = date => date ? ORIN_I18N.t(new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }).format(new Date(date + 'T12:00:00Z')), Number(date.slice(5, 7)) + '月' + Number(date.slice(8, 10)) + '日') : '—';
 const newest = (rows, key = 'date') => rows.slice().sort((a, b) => String(b[key] || '').localeCompare(String(a[key] || '')) || b.id - a.id);
 const button = (label, action, value = '', css = '') => `<button type="button" class="${css}" data-action="${action}" data-value="${h(value)}">${h(label)}</button>`;
 const heading = (title, sub = '', action = '') => `<header class="section-intro"><div class="row"><div><h1>${h(title)}</h1>${sub ? '<p class="sub">' + h(sub) + '</p>' : ''}</div>${action}</div></header>`;
@@ -214,26 +219,30 @@ function applyTheme() {
   document.documentElement.style.setProperty('--accent', night ? '' : accent);
   document.documentElement.style.setProperty('--side', night ? '' : side);
   const swatches = Object.entries(themes).map(([key, [label, color]]) => `<button type="button" class="swatch" aria-label="${label}" title="${label}" aria-pressed="${key === theme}" data-action="theme" data-value="${key}" style="--swatch:${color}"></button>`).join('') + '<span>' + name + '</span>';
-  $('themes').innerHTML = swatches;
+  if ($('themes')) $('themes').innerHTML = swatches;
   if ($('profile-themes')) $('profile-themes').innerHTML = swatches;
 }
 
 function render() {
-  ORIN_I18N.mount();
+  if (typeof ORIN_I18N !== 'undefined') ORIN_I18N.mount();
   const focus = document.activeElement?.matches(':focus-visible') ? document.activeElement : null;
   const { action, value, change } = focus?.dataset || {};
   const count = todayTasks().length;
-  const sidebarRoute = { dashboard: 'accounts', today: 'calendar' }[route] || route;
-  $('nav').innerHTML = Object.entries(routes).filter(([key]) => !['dashboard', 'today', 'review'].includes(key)).map(([key, [label, icon]]) => `<button type="button" data-action="nav" data-value="${key}"${key === sidebarRoute ? ' aria-current="page"' : ''}><svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="${icon}"/></svg>${label}${key === 'calendar' && count ? `<span class="counter">${count}</span>` : ''}</button>`).join('');
-  $('breadcrumb').innerHTML = '工作台 / <b>' + routes[sidebarRoute][0] + '</b>' + (route !== 'dashboard' && scope !== 'all' ? ' ' + button(regionNames[scope] + ' ×', 'scope', 'all', 'scope-reset') : '');
+  const sidebarRoute = { dashboard: 'accounts', today: 'calendar', styleStudio: 'create' }[route] || route;
+  $('nav').innerHTML = Object.entries(routes).filter(([key]) => !['dashboard', 'today', 'review', 'styleStudio', 'pricing'].includes(key)).map(([key, [label, icon]]) => `<button type="button" data-action="nav" data-value="${key}"${key === sidebarRoute ? ' aria-current="page"' : ''}><svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="${icon}"/></svg>${label}${key === 'calendar' && count ? `<span class="counter">${count}</span>` : ''}</button>`).join('');
+  $('breadcrumb').innerHTML = ORIN_I18N.t('Workspace / <b>','工作台 / <b>') + routes[sidebarRoute][0] + '</b>' + (route !== 'dashboard' && scope !== 'all' ? ' ' + button(ORIN_I18N.t(scope === 'domestic' ? 'Domestic ×' : 'International ×', regionNames[scope] + ' ×'), 'scope', 'all', 'scope-reset') : '');
   const accounts = scopedAccounts();
-  $('header-summary').textContent = route === 'home' ? '' : accounts.length + ' 个账号 · 总粉丝 ' + compact(sum(accounts, 'followers'));
+  const visibleFollowers = accounts.reduce((total, row) => total + (Number(accountFollowers(row).followers) || 0), 0);
+  $('header-summary').textContent = route === 'home' ? '' : ORIN_I18N.t(`${accounts.length} channels · ${compact(visibleFollowers)} followers`, `${accounts.length} 个账号 · 总粉丝 ${compact(visibleFollowers)}`);
   $('notifications').innerHTML = '<svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 1.1c2.1 0 3.6 1.7 3.6 4v3.3l1.6 2.4v.6H2.8v-.6l1.6-2.4V5.1c0-2.3 1.5-4 3.6-4Zm-1.9 11.4h3.8a1.9 1.9 0 0 1-3.8 0Z"/></svg>' + (count ? `<span class="counter">${count}</span>` : '');
-  $('notifications').setAttribute('aria-label', '消息提醒：' + count + ' 件待处理');
+  $('notifications').setAttribute('aria-label', ORIN_I18N.t(`${count} notifications`, `消息提醒：${count} 件待处理`));
   const displayName = teamUser?.name || operator;
   const profile = `<span class="profile-layout"><span class="avatar" aria-hidden="true">${h(Array.from(displayName)[0])}</span><strong>${h(displayName)}</strong><span class="profile-arrow" aria-hidden="true">⌄</span></span>`;
   $('profile').innerHTML = profile;
-  $('sidebar-profile').innerHTML = profile;
+  if (typeof loadPricingStatus === 'function' && !pricingStatus && !pricingStatusLoading && !pricingStatusError) loadPricingStatus();
+  const planId = typeof ORIN_PRICING === 'undefined' ? null : ORIN_PRICING.currentPlan(pricingStatus);
+  const planName = planId === 'free' ? ORIN_I18N.t('Free plan','免费方案') : (typeof ORIN_PRICING !== 'undefined' ? ORIN_PRICING.plans.find(plan => plan.id === planId)?.name : '') || ORIN_I18N.t('Plan unavailable','套餐待核对');
+  $('sidebar-profile').innerHTML = `<span class="profile-layout"><span class="avatar" aria-hidden="true">${h(Array.from(displayName)[0])}</span><span class="sidebar-profile-copy"><strong>${h(displayName)}</strong><small>${h(planName)}</small></span><span class="profile-arrow" aria-hidden="true">⌄</span></span>`;
   resetChartTip();
   $('main').dataset.page = route;
   const accountTabs = sidebarRoute === 'accounts' ? `<nav class="row section-tabs" aria-label="账号与数据">
@@ -242,7 +251,7 @@ function render() {
     ${chip('排期日历','nav','calendar',route === 'calendar')}${chip('今日待办','nav','today',route === 'today')}</nav>` : '';
   const main = $('main');
   try {
-    main.innerHTML = (route !== 'dashboard' && scope !== 'all' ? '<div class="mobile-scope">' + button('当前范围：' + regionNames[scope] + ' · 清除', 'scope', 'all', 'scope-reset') + '</div>' : '') + accountTabs + calendarTabs + renderers[route]();
+    main.innerHTML = (route !== 'dashboard' && scope !== 'all' ? '<div class="mobile-scope">' + button(ORIN_I18N.t(`Scope: ${scope === 'domestic' ? 'Domestic' : 'International'} · Clear`, '当前范围：' + regionNames[scope] + ' · 清除'), 'scope', 'all', 'scope-reset') + '</div>' : '') + accountTabs + calendarTabs + renderers[route]();
   } catch (error) {
     console.error('工作台页面渲染失败', route, error);
     const retry = button('重试当前页面', 'nav', route, 'primary');
@@ -251,7 +260,7 @@ function render() {
     return;
   }
   if (route === 'styleStudio' && typeof loadStyleStudio === 'function') loadStyleStudio().catch(error => status(error.message, true));
-  ORIN_I18N.apply(document.body);
+  if (typeof ORIN_I18N !== 'undefined') ORIN_I18N.apply(document.body);
   if (focus && !focus.isConnected && (action || change)) {
     const replacement = [...document.querySelectorAll('[data-action], [data-change]')]
       .find(node => (action && node.dataset.action === action && node.dataset.value === value) ||
@@ -269,6 +278,8 @@ function navigate(target, replace = false) {
   route = target;
   if (location.hash.slice(1) !== route) history[replace ? 'replaceState' : 'pushState'](null, '', '#' + route);
   $('search-results').hidden = true;
+  document.querySelector('.topbar-search .search').hidden = true;
+  $('search-toggle').setAttribute('aria-expanded', 'false');
   render();
   window.scrollTo(0, 0);
   if (target === 'automation' || target === 'home') refreshVideoPage();
@@ -343,7 +354,7 @@ function setupProfileDropdown() {
   dropdown.className = 'profile-dropdown';
   dropdown.setAttribute('aria-label', '账户菜单');
   dropdown.hidden = true;
-  const items = [['个人信息', showProfileInfo], ['设置', showProfileSettings], ['退出登录', leaveWorkspace]];
+  const items = [['个人信息', showProfileInfo], ['套餐与用量', () => navigate('pricing')], ['设置', showProfileSettings], ['退出登录', leaveWorkspace]];
   let active;
   function close(restoreFocus = false) {
     dropdown.hidden = true;
@@ -446,11 +457,12 @@ function startAccessCarousel(page) {
 
 function renderAccessPage(title, content) {
   document.body.classList.add('team-signed-out');
+  const t = ORIN_I18N.t;
   const logo = document.querySelector('.brand-night')?.getAttribute('src');
   const features = [
-    ['AI Creation', 'Script · Voice · Visuals · Edit', 'M13 2 4 14h7l-1 8 10-12h-7z'],
-    ['Workflow Automation', 'From topic to publish', 'm12 3 9 5-9 5-9-5z M3 12l9 5 9-5 M3 16l9 5 9-5'],
-    ['Multi-Platform', 'YouTube · TikTok · Reels', 'M4 20v-6h3v6z M10 20V9h3v11z M16 20V4h3v16z']
+    [t('Personal styles','个人风格'), t('Save and reuse your creative direction','保存并复用创作规则'), 'M13 2 4 14h7l-1 8 10-12h-7z'],
+    [t('Video creation','视频创作'), t('From a brief to a finished video','从创意到成片'), 'm12 3 9 5-9 5-9-5z M3 12l9 5 9-5 M3 16l9 5 9-5'],
+    [t('Channel operations','账号运营'), t('Organize, review, and publish','管理、审核与发布'), 'M4 20v-6h3v6z M10 20V9h3v11z M16 20V4h3v16z']
   ];
   $('main').innerHTML = `<div class="team-access">
     <div class="access-backdrop" aria-hidden="true">
@@ -459,9 +471,9 @@ function renderAccessPage(title, content) {
     </div>
     <section class="team-access-intro" aria-label="ORIN">
       ${logo ? `<img class="access-logo" src="${h(logo)}" alt="ORIN">` : '<strong class="access-wordmark">ORIN</strong>'}
-      <div class="access-story" lang="en">
-        <h1>Create Videos<br>Smarter, Faster</h1>
-        <p>From idea to published video — all in one place.</p>
+      <div class="access-story" lang="${ORIN_I18N.language}">
+        <h1>${t('Videos in your own style','用自己的风格创作视频')}</h1>
+        <p>${t('Create a style, produce videos, and manage your channels.','建立个人风格、制作视频并管理运营账号。')}</p>
         <ul class="access-features">${features.map(([name, description, icon]) => `<li>
           <span class="access-feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="${icon}"></path></svg></span>
           <div><strong>${name}</strong><span>${description}</span></div></li>`).join('')}</ul>
@@ -479,7 +491,7 @@ function renderAccessPage(title, content) {
     </div>
   </div>`;
   startAccessCarousel($('main').querySelector('.team-access'));
-  ORIN_I18N.apply($('main'));
+  if (typeof ORIN_I18N !== 'undefined') ORIN_I18N.apply($('main'));
 }
 
 function expireTeamSession() {
@@ -495,7 +507,9 @@ function expireTeamSession() {
 function teamLogin(expired = false) {
   const invitation = localSignup ? null : new URLSearchParams(location.hash.slice(1)).get('invite');
   const registering = localSignup ? location.hash === '#register' : Boolean(invitation);
-  const lead = expired ? '登录已过期，请重新登录。' : registering
+  const googleResult = new URLSearchParams(location.search).get('google');
+  if (googleResult) history.replaceState(null, '', location.pathname + location.hash);
+  const lead = googleResult ? (googleResult === 'account' ? '该 Google 邮箱尚未关联 ORIN 账号，请先注册或用邮箱密码登录。' : 'Google 登录未完成，请重试。') : expired ? '登录已过期，请重新登录。' : registering
     ? (localSignup ? '输入邮箱并设置密码，创建本机账号。' : '使用邀请指定的邮箱，设置你自己的密码。')
     : '一站式视频创作与运营平台';
   renderAccessPage(registering ? '注册 ORIN 账号' : '欢迎登录 ORIN',
@@ -505,8 +519,13 @@ function teamLogin(expired = false) {
       <label>邮箱<input name="email" type="email" autocomplete="username" placeholder="name@example.com" required maxlength="254"></label>
       <label>密码<input name="password" type="password" autocomplete="${registering ? 'new-password' : 'current-password'}"${registering ? ' placeholder="至少 12 位"' : ''} required minlength="12" maxlength="128"></label>
       <p class="form-error" role="alert" hidden></p>
-      <button class="primary">${registering ? '注册并进入工作台' : '登录并进入工作台'}</button>
+      <button class="primary">${registering ? '注册并进入工作台' : '登录'}</button>
     </form>
+    ${registering ? '' : `<div class="login-alternative"><span>或</span></div>
+      <button type="button" class="google-login-button" hidden aria-label="使用 Google 账号登录">
+        <svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9 3.6l6.7-6.7C35.6 2.5 30.2 0 24 0 14.6 0 6.5 5.4 2.6 13.3l7.8 6.1C12.3 13.7 17.7 9.5 24 9.5z"/><path fill="#4285F4" d="M46.9 24.5c0-1.6-.2-3.1-.4-4.5H24v9h12.8c-.6 2.9-2.2 5.4-4.6 7.1l7.3 5.7c4.7-4.3 7.4-10.6 7.4-17.3z"/><path fill="#FBBC05" d="M10.4 28.6A14.7 14.7 0 0 1 9.5 24c0-1.6.3-3.1.8-4.6l-7.8-6.1A23.8 23.8 0 0 0 0 24c0 3.9.9 7.5 2.6 10.7l7.8-6.1z"/><path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.3-5.7c-2 1.4-4.9 2.2-8.6 2.2-6.3 0-11.7-4.2-13.6-9.9l-7.8 6.1C6.5 42.6 14.6 48 24 48z"/></svg>
+        <span>使用 Google 账号登录</span></button>
+      <p class="google-login-error form-error" role="alert" hidden></p>`}
     ${registering ? '<a class="team-login-help" href="/">已有账号，返回登录</a>'
       : localSignup ? '<a class="team-login-help" href="#register">没有账号？立即注册</a>' : '<p class="team-login-help">第一次加入？请打开管理员发给你的邀请链接完成注册。</p>'}`);
   $('main').querySelector('form').addEventListener('submit', async event => {
@@ -529,11 +548,35 @@ function teamLogin(expired = false) {
     }
   });
   $('main').querySelector('.login-language-select').addEventListener('change', event => { ORIN_I18N.set(event.target.value); teamLogin(expired); });
+  const googleButton = $('main').querySelector('.google-login-button');
+  if (googleButton) {
+    fetch('/api/team/google/status').then(response => response.json()).then(config => {
+      googleButton.hidden = !config.available;
+    }).catch(() => {});
+    googleButton.addEventListener('click', async () => {
+      const error = $('main').querySelector('.google-login-error');
+      googleButton.disabled = true;
+      error.hidden = true;
+      try {
+        const response = await fetch('/api/team/google/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        if (!response.ok) throw new Error(await response.text());
+        const { url } = await response.json();
+        location.assign(url);
+      } catch (problem) { error.textContent = problem.message; error.hidden = false; googleButton.disabled = false; }
+    });
+  }
 }
 
 function showProfileSettings() {
   const dialog = openProfilePanel('设置', `
-    <section class="account-menu-section"><h3>外观</h3><div class="row"><button type="button" class="account-mode-button"></button><div id="profile-themes" class="row" role="group" aria-label="界面颜色"></div></div></section>
+    <section class="account-menu-section"><h3>语言与外观</h3><div id="profile-language-slot"></div><div class="row"><button type="button" class="account-mode-button"></button><div id="profile-themes" class="row" role="group" aria-label="界面颜色"></div></div></section>
+    <section class="account-menu-section"><h3>视频发布审核</h3><p>定时任务生成成片后，默认如何进入发布流程。</p>
+      <form class="video-review-policy"><label>默认方式<select name="mode"><option value="human"${data.settings?.videoReviewMode === 'automatic' ? '' : ' selected'}>人工审核后发布</option><option value="automatic"${data.settings?.videoReviewMode === 'automatic' ? ' selected' : ''}>通过技术检查后自动发布</option></select></label>
+      <p>自动发布仅适用于已授权的 YouTube 定时任务，须设置至少晚于生成 60 分钟的发布时间，并填写平台内容声明。从此后入队的任务生效；已有待审核成片不变。</p>
+      <p class="form-error" role="alert" hidden></p><p class="policy-saved" role="status" hidden>审核设置已保存。</p><button class="primary">保存审核设置</button></form></section>
+    ${teamUser?.role === 'owner' ? `<section class="account-menu-section"><h3>迁移到新电脑</h3>
+      <p>下载仅包含你的运营数据、共享素材表及你的私有媒体和授权文件的迁移包。其他成员的账号与私有文件不会进入包内。文件含敏感授权，请私下保存；在新电脑恢复前先停止旧电脑上的自动任务。</p>
+      <a href="/api/team/migration-export" download="orin-personal-migration.tar.gz">下载个人迁移包</a></section>` : ''}
     ${!localSignup && teamUser?.role === 'owner' ? `<details class="account-menu-section"><summary>邀请成员</summary>
       <form class="team-invite">
         <div class="account-menu-form"><label>成员邮箱<input type="email" name="email" required maxlength="254" autocomplete="off" placeholder="name@example.com"></label>
@@ -550,7 +593,19 @@ function showProfileSettings() {
   const updateModeButton = () => { modeButton.textContent = mode === 'night' ? '切到日间模式' : '切到夜间模式'; };
   modeButton.addEventListener('click', () => { applyMode(mode === 'night' ? 'day' : 'night'); updateModeButton(); });
   updateModeButton();
+  ORIN_I18N.mount();
   applyTheme();
+  dialog.querySelector('.video-review-policy')?.addEventListener('submit', async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const mode = new FormData(form).get('mode');
+    const error = form.querySelector('.form-error');
+    const submit = form.querySelector('button');
+    error.hidden = true; form.querySelector('.policy-saved').hidden = true; submit.disabled = true;
+    try { await persist(next => { next.settings.videoReviewMode = mode; }); form.querySelector('.policy-saved').hidden = false; }
+    catch (problem) { error.textContent = problem.message; error.hidden = false; }
+    finally { submit.disabled = false; }
+  });
   async function run(button, action, body, error, done) {
     button.disabled = true;
     error.hidden = true;
@@ -610,7 +665,11 @@ document.addEventListener('click', event => {
     if (target.closest('#search-results')) $('search-results').hidden = true;
     Promise.resolve().then(() => actions[target.dataset.action](target.dataset.value, target)).catch(showActionError);
   }
-  if (!event.target.closest('.search')) $('search-results').hidden = true;
+  if (!event.target.closest('.topbar-search')) {
+    $('search-results').hidden = true;
+    document.querySelector('.topbar-search .search').hidden = true;
+    $('search-toggle').setAttribute('aria-expanded', 'false');
+  }
   if (!event.target.closest('.export')) document.querySelector('.export')?.removeAttribute('open');
 });
 document.addEventListener('change', event => {
@@ -619,8 +678,15 @@ document.addEventListener('change', event => {
 });
 $('search').addEventListener('input', search);
 $('search').addEventListener('focus', search);
+$('search-toggle').addEventListener('click', () => {
+  const panel = document.querySelector('.topbar-search .search');
+  panel.hidden = !panel.hidden;
+  $('search-toggle').setAttribute('aria-expanded', String(!panel.hidden));
+  if (!panel.hidden) $('search').focus();
+  else $('search-results').hidden = true;
+});
 $('search').addEventListener('keydown', event => {
-  if (event.key === 'Escape') $('search-results').hidden = true;
+  if (event.key === 'Escape') { $('search-results').hidden = true; document.querySelector('.topbar-search .search').hidden = true; $('search-toggle').setAttribute('aria-expanded', 'false'); $('search-toggle').focus(); return; }
   if ($('search-results').hidden) return;
   const first = $('search-results').querySelector('button');
   if (event.key === 'ArrowDown' && first) { event.preventDefault(); first.focus(); }
@@ -701,16 +767,24 @@ window.addEventListener('DOMContentLoaded', async () => {
     }
     etag = response.headers.get('ETag');
     data = snapshot;
-    ORIN_I18N.init(snapshot);
+    if (typeof ORIN_I18N !== 'undefined') ORIN_I18N.init(snapshot);
     navigate(Object.hasOwn(routes, target) ? target : defaultRoute, true);
     const oauth = new URLSearchParams(location.search);
     const oauthResult = oauth.get('yt');
     if (oauthResult === 'confirm') {
       history.replaceState(null, '', location.pathname + location.hash);
       await confirmNewYoutube(oauth.get('ytConfirm')).catch(error => status(error.message, true));
-    } else if (oauthResult === 'connected' || oauthResult === 'cancelled') {
+    } else if (oauthResult === 'connected' || oauthResult === 'analytics-connected' || oauthResult === 'cancelled') {
       history.replaceState(null, '', location.pathname + location.hash);
-      status(oauthResult === 'connected' ? 'YouTube 频道授权已保存。' : 'YouTube 授权已取消。');
+      status(oauthResult === 'analytics-connected' ? 'YouTube Analytics 已授权，正在同步深度数据。' :
+        oauthResult === 'connected' ? 'YouTube 频道授权已保存。' : 'YouTube 授权已取消。');
+    }
+    const tiktokResult = oauth.get('tt');
+    if (tiktokResult === 'connected' || tiktokResult === 'cancelled' || tiktokResult === 'failed') {
+      history.replaceState(null, '', location.pathname + location.hash);
+      status(tiktokResult === 'connected' ? 'TikTok 账号已授权，正在同步公开视频数据。' :
+        tiktokResult === 'cancelled' ? 'TikTok 授权已取消。' :
+        (oauth.get('ttError') || 'TikTok 授权未完成，请重试。'), tiktokResult === 'failed');
     }
   } catch (error) {
     console.error('工作台启动失败', error);

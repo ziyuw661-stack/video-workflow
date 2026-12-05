@@ -2,6 +2,7 @@
 
 // Server-side, free-tier-only AI gateway. Keys never appear in responses.
 const { readFile, writeFile, mkdir } = require('node:fs/promises');
+const { createHash } = require('node:crypto');
 const path = require('node:path');
 const error = (status, message) => Object.assign(new Error(message), { status });
 const day = () => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date());
@@ -11,6 +12,25 @@ let active = 0;
 let loaded = false;
 let reservation = Promise.resolve();
 const usageFile = () => path.resolve(process.env.WORKBENCH_AI_USAGE || path.join(__dirname, '.video-private', 'ai-usage.json'));
+function youtubeUrlAnalysisAvailable() {
+  const key = process.env.GEMINI_API_KEY?.trim();
+  const verifiedHash = process.env.WORKBENCH_GEMINI_VIDEO_URL_FREE_KEY_SHA256?.trim().toLowerCase();
+  return process.env.WORKBENCH_GEMINI_VIDEO_URL_FREE_VERIFIED === '1' && Boolean(key) &&
+    /^[a-f0-9]{64}$/.test(verifiedHash || '') &&
+    createHash('sha256').update(key).digest('hex') === verifiedHash;
+}
+function youtubeUrl(raw) {
+  if (!raw) return '';
+  let url;
+  try { url = new URL(String(raw)); } catch { throw error(400, '请输入有效的 YouTube 视频链接'); }
+  if (url.protocol !== 'https:' || url.port || url.username || url.password) throw error(400, '仅支持公开 HTTPS YouTube 视频链接');
+  const host = url.hostname.toLowerCase();
+  const id = host === 'youtu.be' ? url.pathname.slice(1) :
+    ['youtube.com','www.youtube.com','m.youtube.com'].includes(host) ?
+      url.pathname === '/watch' ? url.searchParams.get('v') : /^\/(?:shorts|live)\/([^/]+)$/.exec(url.pathname)?.[1] : '';
+  if (!/^[a-zA-Z0-9_-]{11}$/.test(id || '')) throw error(400, '仅支持单条公开 YouTube 视频链接');
+  return `https://www.youtube.com/watch?v=${id}`;
+}
 async function loadUsage() {
   if (loaded) return;
   try { for (const [key, value] of Object.entries(JSON.parse(await readFile(usageFile(), 'utf8')))) if (/^\d{4}-\d\d-\d\d:(gemini|groq)$/.test(key)) usage.set(key, Number(value) || 0); }
@@ -39,13 +59,18 @@ async function status() {
   return Object.fromEntries(['gemini', 'groq'].map(provider => {
     const configured = provider === 'gemini' ? Boolean(process.env.GEMINI_API_KEY?.trim()) : Boolean(process.env.GROQ_API_KEY?.trim());
     const used = usage.get(date + ':' + provider) || 0;
-    return [provider, { configured, remaining: configured ? Math.max(0, limits[provider] - used) : 0, dailyCap: limits[provider] }];
+    return [provider, { configured, remaining: configured ? Math.max(0, limits[provider] - used) : 0, dailyCap: limits[provider],
+      ...(provider === 'gemini' ? { youtubeUrlAnalysisAvailable: youtubeUrlAnalysisAvailable() } : {}) }];
   }));
 }
 
-async function generate({ prompt, system, schema, images = [], audio = '', model = 'auto', maxOutputTokens = 1800 }) {
+async function generate({ prompt, system, schema, images = [], audio = '', videoUrl = '', model = 'auto', maxOutputTokens = 1800 }) {
   if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 14000) throw error(400, 'AI 输入长度无效');
   if (images.length > 8) throw error(400, '最多分析 8 张关键帧');
+  const safeVideoUrl = youtubeUrl(videoUrl);
+  if (safeVideoUrl && !youtubeUrlAnalysisAvailable())
+    throw error(503, 'YouTube 链接分析尚未完成免费额度核验；请补充 MP4 后拆解');
+  if (safeVideoUrl && (images.length || audio || model === 'groq')) throw error(400, 'YouTube 链接分析仅支持 Gemini 单视频输入');
   if (active >= 2) throw error(429, 'AI 正在处理其他任务，请稍后再试');
   const order = model === 'auto' ? ['gemini', 'groq'] : [model];
   if (order.some(x => !['gemini', 'groq'].includes(x))) throw error(400, '不支持的免费模型');
@@ -53,14 +78,14 @@ async function generate({ prompt, system, schema, images = [], audio = '', model
   let last;
   try {
     for (const provider of order) {
-      if (provider === 'groq' && (images.length || audio)) continue;
+      if (provider === 'groq' && (images.length || audio || safeVideoUrl)) continue;
       const key = provider === 'gemini' ? process.env.GEMINI_API_KEY?.trim() : process.env.GROQ_API_KEY?.trim();
       if (!key) continue;
       for (let attempt = 0; attempt < (provider === 'gemini' ? 3 : 1); attempt++) {
         if (!await reserve(provider)) { last = error(429, '今日工作台调用上限已达，任务已暂停'); break; }
         try {
           const result = provider === 'gemini'
-            ? await gemini({ key, prompt, system, schema, images, audio, maxOutputTokens })
+            ? await gemini({ key, prompt, system, schema, images, audio, videoUrl: safeVideoUrl, maxOutputTokens })
             : await groq({ key, prompt, system, schema, maxOutputTokens });
           return { ...result, provider };
         } catch (cause) {
@@ -75,9 +100,10 @@ async function generate({ prompt, system, schema, images = [], audio = '', model
   } finally { active--; }
 }
 
-async function gemini({ key, prompt, system, schema, images, audio, maxOutputTokens }) {
+async function gemini({ key, prompt, system, schema, images, audio, videoUrl, maxOutputTokens }) {
   const model = 'gemini-3.1-flash-lite';
   const parts = [{ text: prompt }];
+  if (videoUrl) parts.push({ fileData: { fileUri: videoUrl } });
   for (const file of images) {
     const bytes = await readFile(file);
     if (bytes.length > 3 * 1024 * 1024) throw error(413, '关键帧超过 3 MB');

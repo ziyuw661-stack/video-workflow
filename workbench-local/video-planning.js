@@ -22,12 +22,12 @@ function nextOccurrence(start, cadence, now, days) {
 function parseTime(text, now, cadence) {
   const day = periods.daily;
   const date = text.match(/\b(20\d{2})[-/](\d{1,2})[-/](\d{1,2})\b/)?.slice(1);
-  const pattern = /(?:(上午|下午|晚上|早上|中午)\s*)?(\d{1,2}):(\d{2})\b|(?:(上午|下午|晚上|早上|中午)\s*)?([零一二两三四五六七八九十\d]{1,3})\s*点(?:(半)|([零一二两三四五六七八九十\d]{1,3})分)?/g;
+  const pattern = /(?:(上午|下午|晚上|早上|中午)\s*)?(\d{1,2}):(\d{2})\b|(?:(上午|下午|晚上|早上|中午)\s*)?([零一二两三四五六七八九十\d]{1,3})\s*点(?:(半)|(一刻|三刻)|([零一二两三四五六七八九十\d]{1,3})分)?/g;
   const clock = [...text.matchAll(pattern)].find(match => match[1] || match[0].trim() !== '9:16' ||
     /(?:执行|定时|排期)\s*[:：]?\s*$/.test(text.slice(0, match.index)));
   if (!clock) return date || cadence !== 'once' || /今晚|今天|明天|后天|定时|上午|下午|晚上/.test(text) ? '' : localDate(now + 60000);
   const hour = readNumber(clock[2] || clock[5]);
-  const minute = readNumber(clock[3] || clock[7] || (clock[6] ? '30' : '0'));
+  const minute = clock[7] ? (clock[7] === '一刻' ? 15 : 45) : readNumber(clock[3] || clock[8] || (clock[6] ? '30' : '0'));
   const localHour = hour + (/下午|晚上|中午/.test(clock[1] || clock[4] || (text.includes('今晚') ? '晚上' : '')) && hour < 12 ? 12 : 0);
   if (hour < 0 || localHour > 23 || minute < 0 || minute > 59) return '';
   const weekday = text.match(/每(?:周|星期)([一二三四五六日天])/);

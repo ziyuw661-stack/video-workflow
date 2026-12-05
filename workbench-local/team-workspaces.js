@@ -190,6 +190,27 @@ async function openTeam(root, origin, localSignup = false) {
     });
     return { value: { user: publicUser(current) }, headers: { 'Set-Cookie': cookie(session, maxAge) } };
   }
+  async function googleLogin(req, identity) {
+    const email = emailOf(identity.email);
+    if (!identity.email_verified || !validEmail(email) || !/^[0-9]{10,32}$/.test(identity.sub || '')) {
+      throw fail('Google 未验证该邮箱，无法登录', 403);
+    }
+    const current = state.users.find(member => member.googleSub === identity.sub) ||
+      state.users.find(member => member.email === email &&
+        (email.endsWith('@gmail.com') || Boolean(identity.hd)) && !member.googleSub);
+    if (!current || current.email !== email) throw fail('该 Google 邮箱尚未关联 ORIN 账号，请先用邮箱注册或登录', 403);
+    const session = token();
+    await mutate(next => {
+      const member = next.users.find(row => row.id === current.id);
+      if (!member || (member.googleSub && member.googleSub !== identity.sub)) throw fail('Google 账号与 ORIN 账号不匹配', 403);
+      member.googleSub = identity.sub;
+      const prior = cookieToken(req);
+      const now = Date.now();
+      next.sessions = next.sessions.filter(row => row.expires > now && (!validToken(prior) || row.hash !== digest(prior)));
+      next.sessions.push({ id: member.id, hash: digest(session), expires: now + maxAge * 1000 });
+    });
+    return { user: publicUser(current), cookie: cookie(session, maxAge) };
+  }
   function projected(db, id) {
     const data = db.workspaces[id];
     return { ...data, seq: db.materials.reduce((seq, row) => Math.max(seq, row.id + 1), data.seq || 1), materials: db.materials };
@@ -200,6 +221,13 @@ async function openTeam(root, origin, localSignup = false) {
     return { data, current, etag };
   };
   async function readData(id) { return snapshot(structuredClone(projected(state, id)), id); }
+  function migrationSnapshot(id) {
+    const user = state.users.find(row => row.id === id);
+    if (!user || user.role !== 'owner') throw fail('仅工作台所有者可导出个人迁移包', 403);
+    return { users: [structuredClone(user)], invites: [], sessions: [],
+      materials: structuredClone(state.materials),
+      workspaces: { [id]: pausedHistory(structuredClone(state.workspaces[id])) } };
+  }
   async function transact(id, change, expected) {
     let saved;
     await mutate(async next => {
@@ -215,7 +243,8 @@ async function openTeam(root, origin, localSignup = false) {
     });
     return saved;
   }
-  return { auth, userFor, publicUser, paths, readData, transact, memberIds: () => state.users.map(user => user.id) };
+  return { auth, googleLogin, userFor, publicUser, paths, readData, transact,
+    migrationSnapshot, memberIds: () => state.users.map(user => user.id) };
 }
 
 module.exports = { openTeam, collections };

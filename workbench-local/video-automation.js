@@ -91,7 +91,7 @@ async function fileHash(file) {
   return hash.digest('hex');
 }
 
-function createVideoAutomation({ root, readData, transact, reply, requestJson, origin, specsDir,
+function createVideoAutomation({ root, readData, transact, reply, requestJson, origin, specsDir, voiceClones,
   privateDir = path.resolve(process.env.WORKBENCH_YOUTUBE_DIR || path.join(root, '.video-private')),
   outputRoot = path.resolve(process.env.WORKBENCH_VIDEO_OUTPUT || path.join(root, 'video-output')) }) {
   const workspace = path.dirname(root);
@@ -107,37 +107,46 @@ function createVideoAutomation({ root, readData, transact, reply, requestJson, o
       if (err.code === 'ENOENT') return {};
       throw err;
     });
-    const worker = path.resolve(process.env.WORKBENCH_VIDEO_WORKFLOW || configured.workflow || path.join(workspace, 'video-workflow-run'));
+    const bundledWorker = path.join(root, 'workflow-runtime');
+    const worker = path.resolve(process.env.WORKBENCH_VIDEO_WORKFLOW || configured.workflow ||
+      (existsSync(path.join(bundledWorker, 'prepare_narration.py')) ? bundledWorker : path.join(workspace, 'video-workflow-run')));
     const source = specsDir || path.resolve(configured.specs || path.join(worker, 'local'));
     const bundledPython = path.join(worker, '.venv', 'Scripts', 'python.exe');
+    const bundledMacPython = path.join(worker, '.venv', 'bin', 'python');
     const localPython = path.join(workspace, 'migration-source', 'runtime', 'python312', 'python.exe');
-    const preferredPython = process.env.WORKBENCH_VIDEO_PYTHON || configured.python;
+    const macClonePython = path.join(workspace, '.video-tools', 'voice-clone-venv', 'bin', 'python');
+    const preferredPython = process.env.WORKBENCH_VIDEO_PYTHON ||
+      (process.platform === 'darwin' ? process.env.WORKBENCH_VOICE_CLONE_PYTHON || (existsSync(macClonePython) ? macClonePython : '') : '') || configured.python;
     const python = preferredPython && (!path.isAbsolute(preferredPython) || existsSync(preferredPython)) ? preferredPython :
-      existsSync(bundledPython) ? bundledPython : existsSync(localPython) ? localPython : 'python';
-    const ffmpeg = configured.ffmpegBin || path.join(workspace, '.video-tools', 'bin');
+      existsSync(bundledPython) ? bundledPython : existsSync(bundledMacPython) ? bundledMacPython : existsSync(localPython) ? localPython :
+        (process.platform === 'win32' ? 'python' : 'python3');
+    const localFfmpeg = path.join(workspace, '.video-tools', 'bin');
+    const ffmpeg = process.env.WORKBENCH_FFMPEG || configured.ffmpegBin ||
+      (existsSync(localFfmpeg) ? localFfmpeg : '');
     const pythonPackages = configured.pythonPackages || path.join(workspace, '.video-tools', 'local-python');
     const env = {
       ...process.env, PYTHONUTF8: '1',
       PATH: [ffmpeg, process.env.PATH].filter(Boolean).join(path.delimiter),
       PYTHONPATH: [existsSync(pythonPackages) ? pythonPackages : null, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter)
     };
-    return { worker, source, python, env };
+    return { worker, source, python, env, ffmpegBin: ffmpeg ?
+      path.join(ffmpeg, process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg') : 'ffmpeg' };
   }
   async function ensureVideoCover(folder) {
     const cover = path.join(folder, 'cover.png');
     if (existsSync(cover)) return true;
     const media = path.join(folder, 'final.mp4');
     if (!existsSync(media)) return false;
-    const { env } = await runtime();
-    const ffmpeg = path.join((env.PATH || '').split(path.delimiter)[0], process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
+    const { env, ffmpegBin: ffmpeg } = await runtime();
     try {
       await probe(ffmpeg, ['-y', '-ss', '0.5', '-i', media, '-frames:v', '1', '-vf', 'scale=640:-2', cover], { env, windowsHide: true, timeout: 20000 });
       return existsSync(cover);
     } catch { return false; }
   }
   function availableVoices() {
+    const voicesDir = process.env.WORKBENCH_VOICES_DIR || path.join(workspace, '.video-tools', 'voices');
     return Object.entries(voiceCatalog)
-      .filter(([, voice]) => existsSync(path.join(workspace, '.video-tools', 'voices', voice.file)))
+      .filter(([, voice]) => existsSync(path.join(voicesDir, voice.file)))
       .map(([id, voice]) => ({ id, ...voice }));
   }
 
@@ -179,6 +188,10 @@ function createVideoAutomation({ root, readData, transact, reply, requestJson, o
   }
 
   async function productionTask(body) {
+    const { worker } = await runtime();
+    for (const relative of ['prepare_narration.py','narration_support.py',path.join('team-render','produce.py')]) {
+      if (!existsSync(path.join(worker, relative))) throw error(`后台制作组件缺失：${relative}；请先完成工作流安装`, 503);
+    }
     let styleSnapshot = null;
     let styleVersion = null;
     if (typeof body.styleId === 'string' && body.styleId.startsWith('preset:')) {
@@ -199,25 +212,28 @@ function createVideoAutomation({ root, readData, transact, reply, requestJson, o
     const direction = body.direction || 'auto';
     const targetSeconds = Number(body.targetSeconds || 60);
     if (!directions.includes(direction) || !targetDurations.includes(targetSeconds)) throw error('选题方向或目标时长无效');
-    const requestedVoice = body.voice || styleSnapshot?.voice || 'en_US-mike-medium';
-    if (!availableVoices().some(voice => voice.id === requestedVoice)) throw error('所选配音模型未安装，请改选当前可用声线');
+    const requestedVoice = String(body.voice || styleSnapshot?.voice || 'en_US-mike-medium');
+    if (requestedVoice.startsWith('clone:')) {
+      if (!voiceClones || !(await voiceClones.status()).available) throw error('个人声音克隆引擎未就绪，请先在 Mac 安装 MLX-Audio');
+      await voiceClones.resolve(requestedVoice.slice(6));
+    } else if (!availableVoices().some(voice => voice.id === requestedVoice)) throw error('所选配音模型未安装，请改选当前可用声线');
     if (styleSnapshot) styleSnapshot.voice = requestedVoice;
     let production;
     if (body.autoTopic === true) {
-      const ratio = styleSnapshot?.ratio || body.ratio;
+      const ratio = body.ratio || styleSnapshot?.ratio;
       if (!['9:16','16:9'].includes(ratio) || !videoLanguages.includes(body.language)) throw error('自动选题制作需要选择明确的画幅和已接入的创作语言');
-      if (!availableVoices().some(voice => voice.id === requestedVoice)) throw error('本机未安装所选配音模型，请运行 scripts/install-voices.py 下载对应语言模型');
+      if (!requestedVoice.startsWith('clone:') && !availableVoices().some(voice => voice.id === requestedVoice)) throw error('本机未安装所选配音模型，请运行 scripts/install-voices.py 下载对应语言模型');
       production = { title: '共享素材表自动选题', dimensions: ratio === '9:16' ? [1080,1920] : [1920,1080],
         autoTopic: true, seriesBrief: String(body.seriesBrief || '').slice(0, 3600), language: body.language };
     } else if (body.brief) {
       const { ratio, language } = body.brief;
       const title = typeof body.brief.title === 'string' ? body.brief.title.trim() : '';
       const narration = typeof body.brief.narration === 'string' ? body.brief.narration.trim() : '';
-      if (!title || title.length > 130 || narration.length < 10 || narration.length > 3600 ||
+      if (!title || title.length > 130 || narration.length < 10 || narration.length > 12000 ||
           narration.split(/\n\s*\n/).length > 12 || !videoLanguages.includes(language) || !['9:16','16:9'].includes(ratio)) {
-        throw error('请填写片名和旁白（10–3600 字，最多 12 段），并选择横屏或竖屏。');
+        throw error('请填写片名和旁白（10–12000 字，最多 12 段），并选择横屏或竖屏。');
       }
-      if (!availableVoices().some(voice => voice.id === requestedVoice)) throw error('本机未安装所选配音模型，请运行 scripts/install-voices.py 下载对应语言模型');
+      if (!requestedVoice.startsWith('clone:') && !availableVoices().some(voice => voice.id === requestedVoice)) throw error('本机未安装所选配音模型，请运行 scripts/install-voices.py 下载对应语言模型');
       production = { title, dimensions: ratio === '9:16' ? [1080,1920] : [1920,1080], brief: { narration, language } };
     } else {
       const spec = (await findSpecs()).find(item => item.name === body.spec);
@@ -261,14 +277,21 @@ function createVideoAutomation({ root, readData, transact, reply, requestJson, o
     if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(body.publishClock) || body.confirmPublish !== true) {
       throw error('请确认审核后由 YouTube 原生定时公开，并填写有效的发布时间');
     }
-    return { clock: body.publishClock };
+    return { clock: body.publishClock,
+      ...(typeof body.madeForKids === 'boolean' ? { madeForKids: body.madeForKids } : {}),
+      ...(typeof body.containsSyntheticMedia === 'boolean' ? { containsSyntheticMedia: body.containsSyntheticMedia } : {}) };
   }
+
+  const automaticReview = data => data.settings?.videoReviewMode === 'automatic';
+  const automaticRuleReady = rule => rule && typeof rule.madeForKids === 'boolean' && typeof rule.containsSyntheticMedia === 'boolean';
 
   function plannedPublish(rule, at) {
     const sameDay = Date.parse(asDate(at) + 'T' + rule.clock + ':00+08:00');
     const publishAt = sameDay <= at ? sameDay + 86400000 : sameDay;
     if (publishAt - at < 25 * 60000) throw error('公开时间需比计划生成时间晚至少 25 分钟');
-    return { at: new Date(publishAt - 25 * 60000).toISOString(), nativePublishAt: new Date(publishAt).toISOString(), privacy: 'public' };
+    return { at: new Date(Math.max(at, publishAt - 60 * 60000)).toISOString(), nativePublishAt: new Date(publishAt).toISOString(), privacy: 'public',
+      ...(typeof rule.madeForKids === 'boolean' ? { madeForKids: rule.madeForKids } : {}),
+      ...(typeof rule.containsSyntheticMedia === 'boolean' ? { containsSyntheticMedia: rule.containsSyntheticMedia } : {}) };
   }
 
   async function addJob(body) {
@@ -284,11 +307,14 @@ function createVideoAutomation({ root, readData, transact, reply, requestJson, o
     const account = getAccount(snapshot.data, accountId);
     if (!account) throw error('请选择目标账号');
     const rule = reviewPublishRule(body);
+    if (rule && automaticReview(snapshot.data) && !automaticRuleReady(rule)) throw error('自动发布前请填写面向儿童和真实感合成内容声明');
+    if (rule && automaticReview(snapshot.data) && Date.parse(plannedPublish(rule, scheduled).nativePublishAt) - scheduled < 60 * 60000) throw error('自动发布需在计划生成后至少预留 60 分钟');
     if ((automatic || rule) && (!isYoutube(account) || !(await youtubeReady(privateDir, accountId)))) throw error('自动上传需要为该 YouTube 账号完成本机授权');
     return (await transact(data => {
       if (!getAccount(data, accountId)) throw error('目标账号已删除');
       const publish = rule ? plannedPublish(rule, scheduled) : automatic ? { at: new Date(publishAt).toISOString(), privacy, state: 'waiting' } : null;
-      return { id: enqueue(data, task, scheduled, publish ? { publish } : {}) };
+      return { id: enqueue(data, task, scheduled, { ...(publish ? { publish } : {}),
+        reviewMode: publish && automaticReview(data) ? 'automatic' : 'human' }) };
     })).result;
   }
 
@@ -304,6 +330,8 @@ function createVideoAutomation({ root, readData, transact, reply, requestJson, o
     return (await transact(async data => {
       if (!getAccount(data, task.accountId)) throw error('目标账号已删除');
       if (rule && (!isYoutube(getAccount(data, task.accountId)) || !(await youtubeReady(privateDir, task.accountId)))) throw error('定时公开需要此 YouTube 频道的上传授权');
+      if (rule && automaticReview(data) && !automaticRuleReady(rule)) throw error('自动发布前请填写面向儿童和真实感合成内容声明');
+      if (rule && automaticReview(data) && Date.parse(plannedPublish(rule, at).nativePublishAt) - at < 60 * 60000) throw error('自动发布需在计划生成后至少预留 60 分钟');
       const plans = scheduleStore(data);
       const existing = id && plans.find(plan => plan.id === id && plan.state !== 'archived');
       if (id && !existing) throw error('找不到该计划', 404);
@@ -330,7 +358,8 @@ function createVideoAutomation({ root, readData, transact, reply, requestJson, o
         else if (!getAccount(data, plan.task.accountId)) run = { message: '目标账号已删除。', status: 'failed' };
         else {
           try { run = { jobId: enqueue(data, plan.task, at, { scheduleId: plan.id,
-            ...(plan.publishRule ? { publish: plannedPublish(plan.publishRule, at) } : {}) }), status: 'queued' }; }
+            ...(plan.publishRule ? { publish: plannedPublish(plan.publishRule, at) } : {}),
+            reviewMode: plan.publishRule && automaticReview(data) && automaticRuleReady(plan.publishRule) ? 'automatic' : 'human' }), status: 'queued' }; }
           catch (cause) { if (cause.status !== 409) throw cause; run = { message: cause.message, status: 'skipped' }; }
         }
         plan.runs = [{ ...run, at: plan.nextAt }, ...(plan.runs || [])].slice(0, 50);
@@ -397,7 +426,11 @@ function createVideoAutomation({ root, readData, transact, reply, requestJson, o
         const draft = path.join(outputRoot, '.draft-' + job.output);
         await fs.mkdir(draft);
         const request = path.join(draft, 'narration.json');
-        await fs.writeFile(request, JSON.stringify({ ...job.brief, voice: job.styleSnapshot?.voice || job.brief.voice || 'en_US-mike-medium', title: job.title, dimensions: job.dimensions,
+        const chosenVoice = job.styleSnapshot?.voice || job.brief.voice || 'en_US-mike-medium';
+        const clone = chosenVoice.startsWith('clone:') ? await voiceClones.resolve(chosenVoice.slice(6)) : null;
+        if (clone && !(await voiceClones.status()).available) throw error('个人声音克隆引擎未就绪，请恢复后重试');
+        await fs.writeFile(request, JSON.stringify({ ...job.brief, voice: chosenVoice,
+          ...(clone ? { clone: { audio: clone.audio, transcript: clone.transcript } } : {}), title: job.title, dimensions: job.dimensions,
           module: job.module || 'slideshow', pipeline: job.styleSnapshot?.pipeline || [job.module || 'slideshow'], action: job.styleSnapshot?.action || 'wave',
           ...(job.module === 'pet_cartoon' ? { character: { species: job.styleSnapshot?.petSpecies || 'cat', color: job.styleSnapshot?.petColor || '#DE9C5A', name: job.styleSnapshot?.petName || 'Milo' } } : {}),
           ...(job.module === 'media_montage' ? { source_video: path.join(outputRoot, 'style-assets', job.styleSnapshot.sourceAssetId + '.mp4') } : {}),
@@ -421,18 +454,23 @@ function createVideoAutomation({ root, readData, transact, reply, requestJson, o
     });
     if (!String(publish.description || '').trim() || !Array.isArray(publish.tags) || !publish.tags.length)
       throw error('成片发布包缺少发布文案或标签，已阻止入队');
-    if (filled.length) await fs.writeFile(path.join(out, 'publish.json'), JSON.stringify(publish, null, 2));
+    if (job.reviewMode === 'automatic' && job.publish) publish.status = 'pending_automatic_policy';
+    if (filled.length || job.reviewMode === 'automatic') await fs.writeFile(path.join(out, 'publish.json'), JSON.stringify(publish, null, 2));
     const video = path.join(out, 'final.mp4');
     const info = await fs.stat(video);
     if (!info.size || qc.technical_checks !== 'passed' || !Number.isFinite(qc.duration_seconds) || qc.duration_seconds <= 0) throw error('成片未通过技术检查');
+    if (job.reviewMode === 'automatic' && job.publish) {
+      qc.publication = 'pending_automatic_policy';
+      await fs.writeFile(path.join(out, 'qc.json'), JSON.stringify(qc, null, 2));
+    }
     await fs.writeFile(path.join(out, 'job.json'), JSON.stringify({
       id: job.id, accountId: job.accountId, title: job.title, module: job.module || 'slideshow',
       direction: job.direction || 'auto', targetSeconds: job.targetSeconds || 60,
       styleId: job.styleId || null, styleSnapshot: job.styleSnapshot || null,
       actualSeconds: qc.duration_seconds, spec: job.spec || null,
-      referenceTopic: job.topic || null, sourceVerification: job.topic ? 'pending_human_review' : 'not_provided',
+      referenceTopic: job.topic || null, sourceVerification: job.topic ? (job.reviewMode === 'automatic' ? 'not_human_verified' : 'pending_human_review') : 'not_provided',
       createdAt: job.createdAt,
-      completedAt: new Date().toISOString(), status: 'pending_human_review'
+      completedAt: new Date().toISOString(), status: job.reviewMode === 'automatic' ? 'automatic_publish_pending' : 'pending_human_review'
     }, null, 2), { flag: 'wx' });
     return { manifest: publish, qc, digest: await fileHash(video), filled };
   }
@@ -457,20 +495,28 @@ function createVideoAutomation({ root, readData, transact, reply, requestJson, o
         if (!current || current.state !== 'running') return false;
         const account = getAccount(data, current.accountId);
         if (!account) throw error('目标账号已删除，无法入队');
+        const autoReady = current.reviewMode === 'automatic' && current.publish &&
+          automaticRuleReady(current.publish) && isYoutube(account) &&
+          Date.parse(current.publish.nativePublishAt) > Date.now() + 30 * 60000;
+        const missedAutoPublish = current.reviewMode === 'automatic' && current.publish && !autoReady;
         const id = Math.max(1, Number(data.seq) || 1, ...data.reviewQueue.map(row => row.id + 1));
         data.seq = id + 1;
         data.reviewQueue.push({
           id, title: String(manifest.title || job.title), account_id: account.id, source_form: '本地定时生成',
           file_path: 'video-output/' + job.output + '/final.mp4', duration_sec: qc.duration_seconds,
           generated_date: asDate(Date.now()), generatedAt: new Date().toISOString(),
-          note: '技术检查通过，等待人工审核。' + (filled.length ? '（发布文案已自动补齐）' : ''),
-          status: 'pending', localJobId: job.id, output: job.output, digest, mediaVersion: 1,
+          note: (autoReady ? '技术检查通过，按设置等待自动发布。' : missedAutoPublish ? '自动发布条件已变化，请人工核对并重新安排。' : '技术检查通过，等待人工审核。') + (filled.length ? '（发布文案已自动补齐）' : ''),
+          status: autoReady ? 'approved' : 'pending', localJobId: job.id, output: job.output, digest, mediaVersion: 1,
+          ...(autoReady ? { approvalMode:'automatic', automaticAuthorizedAt:new Date().toISOString(),
+            reviewLock:{ accountId:account.id, platform:account.platform, accountName:account.name, digest, version:1, confirmedPrivacy:'public' },
+            madeForKids:current.publish.madeForKids, containsSyntheticMedia:current.publish.containsSyntheticMedia } : {}),
           preparationChecks: current.preparationChecks || [],
           videoModule: job.module || 'slideshow',
           ...(current.topic ? { topic: current.topic } : {}),
           publishTitle: String(manifest.title || job.title), description: String(manifest.description || ''),
           tags: Array.isArray(manifest.tags) ? manifest.tags.map(String) : [],
-          publishState: job.publish ? 'waiting' : 'off'
+          publishState: job.publish && !missedAutoPublish ? 'waiting' : 'off',
+          ...(missedAutoPublish ? { publishError:'自动上传时间已过或内容声明不完整，请人工核对后重新安排。' } : {})
         });
         current.state = 'done';
         current.queueId = id;
@@ -606,7 +652,7 @@ function createVideoAutomation({ root, readData, transact, reply, requestJson, o
       typeof body.madeForKids !== 'boolean' || typeof body.containsSyntheticMedia !== 'boolean') throw error('请确认账号、可见性、上传时间和内容声明');
     await transact(async data => {
       const row = data.reviewQueue.find(entry => entry.id === id);
-      if (!row || row.status !== 'approved' || !row.reviewedAt) throw error('成片必须先通过审核');
+      if (!row || row.status !== 'approved' || !(row.reviewedAt || row.approvalMode === 'automatic')) throw error('成片尚未获得发布授权');
       if (['uploading','uploaded','needs_check','manual'].includes(row.publishState)) throw error('请先核实当前上传状态');
       const account = lockedAccount(data, row);
       await verifyMedia(row);
@@ -653,7 +699,7 @@ function createVideoAutomation({ root, readData, transact, reply, requestJson, o
     let upload;
     await transact(data => {
       for (const row of data.reviewQueue) {
-        if (row.status !== 'approved' || !row.reviewedAt || row.publishState !== 'waiting') continue;
+        if (row.status !== 'approved' || !(row.reviewedAt || row.approvalMode === 'automatic') || row.publishState !== 'waiting') continue;
         const plan = planFor(data, row);
         if (!plan || Date.parse(plan.at) > Date.now()) continue;
         const account = getAccount(data, row.account_id);
@@ -837,7 +883,8 @@ function createVideoAutomation({ root, readData, transact, reply, requestJson, o
         const { worker, python } = await runtime();
         const connection = await Promise.all(data.accounts.filter(isYoutube)
           .map(async a => [a.id, await youtubeReady(privateDir, a.id)]));
-        return statusJson(res, { specs: await findSpecs(), worker: existsSync(path.join(worker, 'produce.py')) && existsSync(path.join(worker, 'team-render', 'produce.py')), modules: videoModules, voices: availableVoices(), python: path.isAbsolute(python) ? existsSync(python) : null, connection: Object.fromEntries(connection) });
+        const cloneStatus = voiceClones ? await voiceClones.status() : { available: false, reason: '未配置' };
+        return statusJson(res, { specs: await findSpecs(), worker: existsSync(path.join(worker, 'produce.py')) && existsSync(path.join(worker, 'team-render', 'produce.py')), modules: videoModules, voices: availableVoices(), personalVoices: voiceClones ? await voiceClones.list() : [], voiceClone: cloneStatus, python: path.isAbsolute(python) ? existsSync(python) : null, connection: Object.fromEntries(connection) });
       }
       const progress = /^\/api\/video\/progress\/([0-9a-f-]{36})$/.exec(pathname);
       if (req.method === 'GET' && progress) {
@@ -904,7 +951,7 @@ function createVideoAutomation({ root, readData, transact, reply, requestJson, o
         return statusJson(res, { ok: true });
       }
       if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] || '')) return reply(res, 403, '请求格式无效');
-      const body = await requestJson(req, 16 * 1024);
+      const body = await requestJson(req, 64 * 1024);
       if (!body || typeof body !== 'object' || Array.isArray(body)) throw error('参数格式无效');
       if (pathname === '/api/video/jobs') return statusJson(res, await addJob(body), 201);
       if (pathname === '/api/video/prompt') {

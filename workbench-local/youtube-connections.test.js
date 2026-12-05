@@ -6,6 +6,31 @@ const os = require('node:os');
 const path = require('node:path');
 const { createYoutubeConnections, connectionCallback, uploadYoutube } = require('./youtube');
 
+test('local desktop OAuth uses loopback callback and remains unavailable on public origins', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'orin-youtube-desktop-'));
+  const previousDesktop = process.env.WORKBENCH_YOUTUBE_DESKTOP_CLIENT;
+  const previousWeb = process.env.WORKBENCH_YOUTUBE_WEB_CLIENT;
+  t.after(async () => {
+    if (previousDesktop === undefined) delete process.env.WORKBENCH_YOUTUBE_DESKTOP_CLIENT;
+    else process.env.WORKBENCH_YOUTUBE_DESKTOP_CLIENT = previousDesktop;
+    if (previousWeb === undefined) delete process.env.WORKBENCH_YOUTUBE_WEB_CLIENT;
+    else process.env.WORKBENCH_YOUTUBE_WEB_CLIENT = previousWeb;
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  const desktop = path.join(root, 'desktop.json');
+  process.env.WORKBENCH_YOUTUBE_DESKTOP_CLIENT = desktop;
+  process.env.WORKBENCH_YOUTUBE_WEB_CLIENT = path.join(root, 'absent-web.json');
+  await fs.writeFile(desktop, JSON.stringify({ installed: { client_id: 'fixture-desktop', client_secret: 'fixture-only' } }));
+  const local = createYoutubeConnections('http://127.0.0.1:3015');
+  assert.equal((await local.status(root, 1)).browserAvailable, true);
+  const started = await local.start({ memberId: 'local', account: { id: 1 }, dir: root });
+  const url = new URL(started.url);
+  assert.equal(url.searchParams.get('client_id'), 'fixture-desktop');
+  assert.equal(url.searchParams.get('redirect_uri'), 'http://127.0.0.1:3015' + connectionCallback);
+  assert.equal(url.searchParams.get('code_challenge_method'), 'S256');
+  assert.equal((await createYoutubeConnections('https://example.test').status(root, 1)).browserAvailable, false);
+});
+
 test('browser OAuth binds by member and account, checks channel identity, and refreshes for a private-only upload', async t => {
   const privateRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'orin-youtube-connections-'));
   const previous = process.env.WORKBENCH_YOUTUBE_WEB_CLIENT;

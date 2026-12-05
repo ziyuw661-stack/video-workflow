@@ -3,6 +3,12 @@ const fs = require('node:fs/promises');
 const https = require('node:https');
 const path = require('node:path');
 const { readYoutubeOperations } = require('./youtube');
+const { applyYoutubeBackfill } = require('./youtube-backfill');
+const { publishedId } = require('./youtube-backfill');
+const { collectYoutubeAnalytics } = require('./youtube-analytics');
+const { applyAnalytics } = require('./youtube-analytics-backfill');
+const { collectYoutubeReach } = require('./youtube-reach');
+const { applyReach } = require('./youtube-reach-backfill');
 
 const platforms = ['YouTube', 'TikTok', 'Instagram', 'Facebook'];
 const hosts = {
@@ -60,6 +66,22 @@ function newAccount(data, platform, name) {
   const account = { id, platform, name, region: 'overseas', tier: '' };
   data.accounts.push(account);
   return account;
+}
+
+function resolveTikTokAccount(data, profile, requestedId = null) {
+  const links = data.settings?.platformSync || {};
+  const profileUrl = 'https://www.tiktok.com/@' + profile.username.toLowerCase();
+  const tiktok = row => platformKey(row.platform) === 'tiktok';
+  const matching = data.accounts.filter(row => tiktok(row) &&
+    (links[row.id]?.openId === profile.open_id || links[row.id]?.url?.toLowerCase() === profileUrl));
+  const selected = requestedId == null ? null : data.accounts.find(row => row.id === requestedId && tiktok(row));
+  if ((requestedId != null && !selected) || matching.length > 1 ||
+      matching.some(row => selected && row.id !== selected.id)) throw fail('该 TikTok 账号已关联另一条运营账号', 409);
+  if (selected && ((links[selected.id]?.openId && links[selected.id].openId !== profile.open_id) ||
+      (links[selected.id]?.url && links[selected.id].url.toLowerCase() !== profileUrl))) {
+    throw fail('授权的 TikTok 账号与此运营账号主页不符', 409);
+  }
+  return selected || matching[0] || newAccount(data, 'TikTok', profile.display_name || profile.username);
 }
 
 function decodeText(value) {
@@ -167,8 +189,10 @@ const adapters = {
   'public-embed': { interval: day, collect: checkPublicEmbed }
 };
 
-function createPlatformSync({ readData, transact, privateDir }) {
+function createPlatformSync({ readData, transact, privateDir, tiktok }) {
   const running = new Map();
+  const availableAdapters = { ...adapters,
+    ...(tiktok ? { 'tiktok-official': { interval: hour, collect: (link, dir, id) => tiktok.collect(dir, id) } } : {}) };
   const records = data => data.settings?.platformSync || {};
   const store = data => ((data.settings ||= {}).platformSync ||= {});
 
@@ -206,12 +230,27 @@ function createPlatformSync({ readData, transact, privateDir }) {
     const link = parseProfile('https://www.youtube.com/channel/' + channel.id);
     const sampledAt = new Date().toISOString();
     store(data)[account.id] = { ...link, method: 'youtube-official', automatic: true, status: 'pending',
-      ...(previous?.channelId === channel.id ? { history: previous.history, latest: previous.latest } : {}),
+      ...(previous?.channelId === channel.id ? { history: previous.history, latest: previous.latest,
+        analyticsEnabled: previous.analyticsEnabled, analyticsSync: previous.analyticsSync, reachSync: previous.reachSync } : {}),
       profile: { name: channel.name, avatar: channel.avatar, followers: channel.followers, sampledAt } };
+  }
+
+  function bindTikTok(data, account, user) {
+    const previous = records(data)[account.id];
+    const link = parseProfile('https://www.tiktok.com/@' + user.username);
+    store(data)[account.id] = { ...link, openId: user.open_id, method: 'tiktok-official', automatic: true,
+      status: 'pending', ...(previous?.openId === user.open_id ? { history: previous.history, latest: previous.latest } : {}),
+      profile: { name: user.display_name || user.username, avatar: user.avatar_url || '',
+        followers: Number.isSafeInteger(user.follower_count) ? user.follower_count : null,
+        sampledAt: new Date().toISOString() } };
   }
 
   async function update(id, body) {
     if (body.action === 'sync') return sync(id, true);
+    if (body.action === 'analytics-sync' || body.action === 'analytics-backfill')
+      return syncAnalytics(id, true, body.action === 'analytics-backfill' ? 365 : 90);
+    if (body.action === 'reach-sync' || body.action === 'reach-backfill')
+      return syncReach(id, true, body.action === 'reach-backfill' ? 365 : 30);
     const { result } = await transact(data => {
       const account = data.accounts.find(row => row.id === id);
       if (!account) throw fail('该账号不存在', 404);
@@ -234,7 +273,8 @@ function createPlatformSync({ readData, transact, privateDir }) {
       const record = { ...link, method, automatic: method !== 'link' && body.automatic === true,
         status: identical ? before.status : method === 'link' ? 'link-only' : 'pending',
         ...(identical ? { latest: before.latest, history: before.history, attemptedAt: before.attemptedAt,
-          error: before.error, profile: before.profile } : {}) };
+          error: before.error, profile: before.profile, analyticsEnabled: before.analyticsEnabled,
+          analyticsSync: before.analyticsSync, reachSync: before.reachSync } : {}) };
       store(data)[id] = record;
       return record;
     });
@@ -247,39 +287,164 @@ function createPlatformSync({ readData, transact, privateDir }) {
     const work = (async () => {
       const { data } = await readData();
       const config = records(data)[id];
-      const adapter = adapters[config?.method];
+      const adapter = availableAdapters[config?.method];
       const account = data.accounts.find(row => row.id === id);
       if (!config || !adapter || platformKey(account?.platform) !== platformKey(config.platform)) throw fail('请先为该账号选择可用的采集方式');
       const elapsed = Date.now() - Date.parse(config.attemptedAt);
-      if (elapsed < (manual ? 60_000 : adapter.interval)) {
+      const interval = config.status === 'failed' && config.retryAt ? Date.parse(config.retryAt) - Date.parse(config.attemptedAt) : adapter.interval;
+      if (elapsed < (manual ? 60_000 : interval)) {
         if (manual) throw fail('请在上次刷新一分钟后重试', 429);
         return config;
       }
-      let sample, reason;
+      let sample, reason, authorizationRequired = false;
       try { sample = await adapter.collect(config, privateDir, id); }
-      catch (error) { reason = error.status ? error.message : '无法完成平台读取，请稍后重试'; }
+      catch (error) { reason = error.status ? error.message : '无法完成平台读取，请稍后重试'; authorizationRequired = Boolean(error.authorizationRequired); }
       const now = new Date();
       return (await transact(current => {
         const row = records(current)[id];
         if (row?.url !== config.url || row?.method !== config.method || row?.videoUrl !== config.videoUrl ||
           !current.accounts.some(account => account.id === id && platformKey(account.platform) === platformKey(config.platform))) return false;
         row.attemptedAt = now.toISOString();
-        row.status = sample ? 'synced' : 'failed';
+        row.status = sample ? 'synced' : authorizationRequired ? 'authorization-required' : 'failed';
         row.error = reason;
+        if (sample && config.method === 'tiktok-official' && sample.openId !== config.openId) {
+          sample = null; reason = 'TikTok 返回的账号身份与授权绑定不符'; authorizationRequired = true;
+          row.status = 'authorization-required'; row.error = reason;
+        }
         if (sample) {
+          row.failureCount = 0;
+          delete row.retryAt;
           row.latest = { ...sample, source: config.method, collectedAt: row.attemptedAt };
-          if (config.platform === 'YouTube') {
+          if (config.platform === 'YouTube' || config.method === 'tiktok-official') {
             const date = calendarDay.format(now);
+            if (config.method === 'youtube-official') {
+              row.backfill = applyYoutubeBackfill(current, id, config.channelId, sample, row.attemptedAt, date);
+            }
             const daily = { date, source: config.method, collectedAt: row.attemptedAt,
               followers: sample.followers, videoCount: sample.videoCount, channelViews: sample.channelViews,
               videoViews: Object.fromEntries(sample.videos.filter(video => video.views != null).map(video => [video.id, video.views])) };
             row.history = [...(row.history || []).filter(item => item.date !== date), daily].slice(-30);
           }
+        } else {
+          row.failureCount = (row.failureCount || 0) + 1;
+          row.retryAt = authorizationRequired ? null : new Date(now.getTime() + Math.min(2 ** Math.min(row.failureCount, 6) * 60_000, adapter.interval)).toISOString();
         }
         return row;
       })).result;
     })().finally(() => running.delete(id));
     running.set(id, work);
+    return work;
+  }
+
+  function syncAnalytics(id, manual, days = 90) {
+    const key = 'analytics:' + id;
+    if (running.has(key)) return running.get(key);
+    const work = (async () => {
+      const { data } = await readData();
+      const config = records(data)[id];
+      const account = data.accounts.find(row => row.id === id && platformKey(row.platform) === 'youtube');
+      if (!account || config?.method !== 'youtube-official' || !config.channelId || !config.analyticsEnabled)
+        throw fail('请先为此账号授权 YouTube Analytics', 409);
+      const before = config.analyticsSync || {};
+      const interval = before.status === 'failed' && before.retryAt ? Date.parse(before.retryAt) - Date.parse(before.attemptedAt) : 6 * hour;
+      if (Date.now() - Date.parse(before.attemptedAt || 0) < (manual ? 60_000 : interval)) {
+        if (manual) throw fail('请在上次 Analytics 刷新一分钟后重试', 429);
+        return before;
+      }
+      const ids = data.videos.filter(row => row.account_id === id).map(publishedId).filter(Boolean);
+      let sample, problem;
+      try { sample = await collectYoutubeAnalytics(privateDir, id, config.channelId, ids, { days }); }
+      catch (error) { problem = error; }
+      return (await transact(current => {
+        const row = records(current)[id];
+        if (row?.channelId !== config.channelId || row?.method !== 'youtube-official' || !row.analyticsEnabled) return false;
+        const now = new Date().toISOString();
+        row.analyticsSync ||= {};
+        row.analyticsSync.attemptedAt = now;
+        if (sample) {
+          row.analyticsSync.status = 'synced';
+          row.analyticsSync.error = null;
+          row.analyticsSync.failureCount = 0;
+          row.analyticsSync.lastSuccessAt = now;
+          row.analyticsSync.result = applyAnalytics(current, id, config.channelId, sample);
+        } else {
+          row.analyticsSync.status = problem?.authorizationRequired ? 'authorization-required' : 'failed';
+          row.analyticsSync.error = problem?.status ? problem.message : 'Analytics 暂时无法读取';
+          row.analyticsSync.failureCount = (row.analyticsSync.failureCount || 0) + 1;
+          row.analyticsSync.retryAt = problem?.authorizationRequired ? null :
+            new Date(Date.now() + Math.min(2 ** Math.min(row.analyticsSync.failureCount, 6) * 60_000, 6 * hour)).toISOString();
+        }
+        return row.analyticsSync;
+      })).result;
+    })().finally(() => running.delete(key));
+    running.set(key, work);
+    return work;
+  }
+
+  function syncReach(id, manual, maxReports = 30) {
+    const key = 'reach:' + id;
+    if (running.has(key)) return running.get(key);
+    const work = (async () => {
+      const { data } = await readData();
+      const config = records(data)[id];
+      const account = data.accounts.find(row => row.id === id && platformKey(row.platform) === 'youtube');
+      if (!account || config?.method !== 'youtube-official' || !config.channelId || !config.analyticsEnabled)
+        throw fail('请先连接并授权此 YouTube 频道的 Analytics 只读权限', 409);
+      const before = config.reachSync || {};
+      const interval = before.status === 'failed' && before.retryAt ? Date.parse(before.retryAt) - Date.parse(before.attemptedAt)
+        : before.status === 'pending' ? hour : 24 * hour;
+      if (Date.now() - Date.parse(before.attemptedAt || 0) < (manual ? 60_000 : interval)) {
+        if (manual) throw fail('请在上次 Reach 刷新一分钟后重试', 429);
+        return before;
+      }
+      const knownIds = (data.reachReports || []).filter(row => row.account_id === id && row.channelId === config.channelId)
+        .map(row => row.reportId);
+      let sample, problem;
+      try { sample = await collectYoutubeReach(privateDir, id, config.channelId, knownIds,
+        { maxReports, existingJobId: before.jobId || null }); }
+      catch (error) { problem = error; }
+      return (await transact(current => {
+        const row = records(current)[id];
+        if (row?.channelId !== config.channelId || row?.method !== 'youtube-official' || !row.analyticsEnabled) return false;
+        const now = new Date().toISOString();
+        row.reachSync ||= {};
+        Object.assign(row.reachSync, { attemptedAt: now, status: sample?.status ||
+          (problem?.authorizationRequired ? 'authorization-required' : 'failed'),
+          error: sample?.reason || (problem ? problem.message : null), jobId: sample?.jobId || row.reachSync.jobId,
+          jobCreatedAt: sample?.jobCreatedAt || row.reachSync.jobCreatedAt,
+          reportTypeId: sample?.reportTypeId || row.reachSync.reportTypeId,
+          availableReportCount: sample?.availableReportCount ?? row.reachSync.availableReportCount });
+        row.reachSync.pollHistory ||= [];
+        row.reachSync.pollHistory.push({ checkedAt: now, status: row.reachSync.status,
+          jobId: row.reachSync.jobId, availableReportCount: sample?.availableReportCount ?? null,
+          downloadedReports: sample?.reports?.length || 0,
+          parsedRows: sample?.reports?.reduce((sum, report) => sum + report.rows.length, 0) || 0,
+          error: row.reachSync.error });
+        row.reachSync.pollHistory = row.reachSync.pollHistory.slice(-100);
+        if (row.reachSync.status === 'pending' && row.reachSync.jobCreatedAt &&
+          Date.now() - Date.parse(row.reachSync.jobCreatedAt) >= 48 * hour) {
+          row.reachSync.diagnostic = { checkedAt: now, jobId: row.reachSync.jobId,
+            reportTypeId: row.reachSync.reportTypeId || 'channel_reach_basic_a1',
+            availableReportCount: row.reachSync.availableReportCount || 0,
+            channelId: config.channelId, officialError: row.reachSync.error,
+            conclusion: '任务创建超过 48 小时且尚无官方报表；保留任务并继续轮询，需核查频道报表资格和官方任务状态' };
+        }
+        if (sample) {
+          row.reachSync.failureCount = 0;
+          row.reachSync.retryAt = null;
+          if (sample.status === 'synced') {
+            row.reachSync.lastSuccessAt = now;
+            row.reachSync.result = applyReach(current, id, config.channelId, sample);
+          }
+        } else {
+          row.reachSync.failureCount = (row.reachSync.failureCount || 0) + 1;
+          row.reachSync.retryAt = problem?.authorizationRequired ? null :
+            new Date(Date.now() + Math.min(2 ** Math.min(row.reachSync.failureCount, 6) * 60_000, 24 * hour)).toISOString();
+        }
+        return row.reachSync;
+      })).result;
+    })().finally(() => running.delete(key));
+    running.set(key, work);
     return work;
   }
 
@@ -297,9 +462,23 @@ function createPlatformSync({ readData, transact, privateDir }) {
     const { data } = await readData();
     for (const account of data.accounts) {
       const row = records(data)[account.id];
-      if (row?.automatic && adapters[row.method]) {
+      if (row?.automatic && availableAdapters[row.method] && row.status !== 'authorization-required' &&
+        (!row.retryAt || Date.now() >= Date.parse(row.retryAt))) {
         await sync(account.id, false).catch(error => {
           if (!error.status) console.error('运营数据定时同步失败');
+        });
+      }
+      if (row?.analyticsEnabled && row.analyticsSync?.status !== 'authorization-required' &&
+        (!row.analyticsSync?.retryAt || Date.now() >= Date.parse(row.analyticsSync.retryAt))) {
+        await syncAnalytics(account.id, false).catch(error => {
+          if (!error.status) console.error('YouTube Analytics 定时同步失败');
+        });
+      }
+      if (row?.analyticsEnabled && row?.method === 'youtube-official' &&
+        !['authorization-required', 'unavailable'].includes(row.reachSync?.status) &&
+        (!row.reachSync?.retryAt || Date.now() >= Date.parse(row.reachSync.retryAt))) {
+        await syncReach(account.id, false).catch(error => {
+          if (!error.status) console.error('YouTube Reach 定时同步失败');
         });
       }
     }
@@ -314,7 +493,8 @@ function createPlatformSync({ readData, transact, privateDir }) {
     } else if (replacement.settings) delete replacement.settings.platformSync;
   }
 
-  return { update, tick, preserve, onboard, bindYoutube, sync };
+  return { update, tick, preserve, onboard, bindYoutube, bindTikTok, sync, syncAnalytics, syncReach };
 }
 
-module.exports = { createPlatformSync, parseProfile, newAccount, readYoutubeFeed, checkPublicEmbed, platforms };
+module.exports = { createPlatformSync, parseProfile, newAccount, resolveTikTokAccount,
+  readYoutubeFeed, checkPublicEmbed, platforms };
