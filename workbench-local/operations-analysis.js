@@ -24,7 +24,7 @@ function evidence(data, accountId, startDate, endDate) {
   if (!account || !validDate(startDate) || !validDate(endDate) || startDate > endDate)
     throw Object.assign(new Error('账号或统计周期无效'), { status: 400 });
   const official = row => row?.officialMetrics?.source === 'youtube-official';
-  const videos = data.videos.filter(row => row.account_id === accountId && official(row) && publishedId(row))
+  const linkedVideos = data.videos.filter(row => row.account_id === accountId && official(row) && publishedId(row))
     .map(row => ({ id: row.id, platformVideoId: publishedId(row), title: text(row.title),
       date: row.date, durationSec: row.duration_sec ?? null, format: text(row.format || row.style || ''),
       description: text((data.reviewQueue || []).find(item => item.account_id === accountId && publishedId(item) === publishedId(row))?.description),
@@ -37,6 +37,18 @@ function evidence(data, accountId, startDate, endDate) {
       reach: reachSummary((row.reach?.source === 'youtube-reporting' ? row.reach.days : [])?.filter(day => day.date >= startDate && day.date <= endDate) || []),
       retention: row.retentionAnalytics?.source === 'youtube-analytics' ? row.retentionAnalytics.points : null }))
     .filter(row => (row.date >= startDate && row.date <= endDate) || row.analytics);
+  const linkedIds = new Set(linkedVideos.map(row => row.platformVideoId));
+  const channelId = data.settings?.platformSync?.[accountId]?.channelId;
+  const externalVideos = (data.externalVideos || []).filter(row => row.account_id === accountId &&
+    official(row) && row.officialMetrics.channelId === channelId && /^[\w-]{11}$/.test(row.platformVideoId || '') &&
+    !linkedIds.has(row.platformVideoId) && validDate(row.publishedAt?.slice(0, 10)) &&
+    row.publishedAt.slice(0, 10) >= startDate && row.publishedAt.slice(0, 10) <= endDate)
+    .map(row => ({ id: row.id, sourceKind: 'external', platformVideoId: row.platformVideoId,
+      title: text(row.title), date: row.publishedAt.slice(0, 10), durationSec: null, format: '', description: '', tags: [],
+      views: row.officialMetrics.views, likes: row.officialMetrics.likes, comments: row.officialMetrics.comments,
+      analytics: null, reach: reachSummary((row.reach?.source === 'youtube-reporting' ? row.reach.days : [])
+        ?.filter(day => day.date >= startDate && day.date <= endDate) || []), retention: null }));
+  const videos = [...linkedVideos, ...externalVideos].sort((a, b) => a.date.localeCompare(b.date));
   const daily = (data.dailyStats || []).filter(row => row.account_id === accountId && row.date >= startDate && row.date <= endDate &&
     (row.analytics?.source === 'youtube-analytics' || row.reach?.source === 'youtube-reporting'))
     .map(row => ({ date: row.date, ...(row.analytics?.source === 'youtube-analytics' ? row.analytics : {}),
@@ -53,7 +65,8 @@ function evidence(data, accountId, startDate, endDate) {
     reach: reachSummary(reachDays.map(row => ({ impressions: row.reach.impressions, ctrFraction: row.reach.ctrFraction || 0 }))) },
     period: { startDate, endDate }, source: ['youtube-official', ...(daily.some(row => row.source === 'youtube-analytics') || videos.some(row => row.analytics) ? ['youtube-analytics'] : []),
       ...(reachDays.length ? ['youtube-reporting'] : [])],
-    videos, daily, baseline: { videoCount: videos.length, medianViews: median },
+    videos, daily, baseline: { videoCount: videos.length, linkedCount: linkedVideos.length,
+      externalCount: externalVideos.length, medianViews: median },
     gaps: [videos.length < 5 ? '样本少于 5 条，内容和发布时间关联仅供探索' : '',
       !videos.some(row => row.format) ? '没有可靠的制作风格标注，不能比较风格表现' : '',
       '没有逐条脚本结构化标注，不能判断脚本结构与表现的关系',

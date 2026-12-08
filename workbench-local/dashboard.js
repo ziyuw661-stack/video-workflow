@@ -261,26 +261,25 @@ renderers.dashboard = () => {
   const weekEnd = dayShift(weekStart, 6);
   const thisWeek = data.tasks.filter(row => inScope(row) && row.date >= weekStart && row.date <= weekEnd);
   const analyticsAccounts = accounts.filter(row => row.platform === 'YouTube');
-  return `<h1>数据看板</h1><p class="sub sub-home">先看总数，再看趋势。</p>` + dashboardToolbar() + dashboardMetrics(videos, accounts, revenues, daily, dailyStart, dailyEnd) +
-    panel('YouTube Analytics 深度表现', analyticsAccounts.length ? list(analyticsAccounts.map(row => {
+  return `<h1>数据看板</h1><p class="sub sub-home">查看各账号的表现与明细。</p>` + dashboardToolbar() + dashboardMetrics(videos, accounts, revenues, daily, dailyStart, dailyEnd) +
+    panel('YouTube 账号表现', analyticsAccounts.length ? list(analyticsAccounts.map(row => {
       const analytics = row.analytics?.source === 'youtube-analytics'
         ? `${h(row.analytics.startDate + ' — ' + row.analytics.endDate)} · 观看 ${exactNumber(row.analytics.watchMinutes)} 分钟 · 平均 ${row.analytics.averageViewDurationSec == null ? '—' : Number(row.analytics.averageViewDurationSec).toFixed(1) + ' 秒'} · 平均观看 ${percent(row.analytics.averageViewPercentage, 1)}`
         : '未授权或暂无 Analytics 报告';
       const reach = row.reach?.source === 'youtube-reporting'
         ? ` · Reach ${h(row.reach.startDate + ' — ' + row.reach.endDate)} · 展示 ${exactNumber(row.reach.impressions)} · 点击率 ${row.reach.ctrFraction == null ? '—' : (row.reach.ctrFraction * 100).toFixed(2) + '%'}`
         : ' · Reach 等待官方报表或暂无可用数据';
-      return `${button(row.name, 'accountDetail', row.id)} · ${analytics}${reach}${row.analytics?.source === 'youtube-analytics' ? ' · ' + button('AI 运营分析', 'nav', 'operations') : ''}`;
+      return `${button(row.name, 'accountDetail', row.id)} · ${analytics}${reach}${row.analytics?.source === 'youtube-analytics' ? ' · ' + button('运营分析', 'nav', 'operations') : ''}`;
     })) : empty('暂无 YouTube 账号'),
       'YouTube 官方报告；收益指标未接入。') +
     `<div class="chart-grid">${panel('近 14 天每天总播放', playTrend(data.dailyStats.filter(inScope), data.dailyStats), '含老视频，当天实际被看的次数。', `<div class="row">${button('每日明细', 'dailyDetail', '', 'text-button')}${button('＋ 记一天', 'edit', 'dailyStats')}</div>`)}${panel('各平台粉丝量对比', followerChart(accounts), '粉丝数在账号页维护。')}</div>` +
-    panel('结论', list([
-      ...(leader?.count ? [`<b>最值得加投入</b>　${h(leader.account.name)}（${h(leader.account.platform)}） · 累计播放 ${compact(leader.plays)} · ${leader.count} 条视频 · 平均完播 ${percent(leader.completion)}`] : []),
-      ...(top ? [`<b>跑得最好的一条</b>　${h(top.title)} · ${h(accountName(top.account_id))} · 播放 ${compact(top.plays)} · 完播 ${percent(top.completion_rate, 2)}`] : []),
-      ...(low ? [`<b>最需要先改的</b>　${h(low.title)} · 2 秒留存 ${percent(low.retention_2s, 2)}`] : [])
+    panel('数据摘要', list([
+      ...(leader?.count ? [`<b>播放量最高账号</b>　${h(leader.account.name)}（${h(leader.account.platform)}） · 累计播放 ${compact(leader.plays)} · ${leader.count} 条视频 · 平均完播 ${percent(leader.completion)}`] : []),
+      ...(top ? [`<b>播放量最高视频</b>　${h(top.title)} · ${h(accountName(top.account_id))} · 播放 ${compact(top.plays)} · 完播 ${percent(top.completion_rate, 2)}`] : [])
     ])) +
-    panel('异常与待办提醒', list([overdue ? '有 ' + overdue + ' 件任务逾期。' : '没有逾期任务，排期是干净的。', ...(low ? [`《${h(low.title)}》2 秒留存最低（${percent(low.retention_2s, 2)}）。`] : []), '素材池里还有 ' + backlog + ' 条没排期。', '本周任务完成 ' + thisWeek.filter(row => row.status === 'done').length + '/' + thisWeek.length + '，已回填视频 ' + data.videos.filter(row => inScope(row) && row.date >= weekStart && row.date <= weekEnd).length + ' 条。']) +
+    panel('待处理事项', list([overdue ? '有 ' + overdue + ' 件任务逾期。' : '目前没有逾期任务。', ...(low ? [`《${h(low.title)}》2 秒留存最低（${percent(low.retention_2s, 2)}）。`] : []), '素材池里还有 ' + backlog + ' 条没排期。', '本周任务完成 ' + thisWeek.filter(row => row.status === 'done').length + '/' + thisWeek.length + '，已回填视频 ' + data.videos.filter(row => inScope(row) && row.date >= weekStart && row.date <= weekEnd).length + ' 条。']) +
       `<div class="row">${button('去今日处理', 'nav', 'today')}</div>`) +
-    `<div class="two-col">${panel('留存漏斗：人是在哪一步走的', retentionPanel(videos), '2 秒掉得多是开头问题，完播掉得多是中段问题。')}${panel('互动构成：观众更愿意做哪种动作', interactionPanel(videos), '分享、收藏占比高 = 有传播和留存价值。')}</div>` +
+    `<div class="two-col">${panel('视频留存', retentionPanel(videos), '按观看阶段统计。')}${panel('互动构成', interactionPanel(videos), '点赞、评论、分享与收藏占比。')}</div>` +
     panel('账号排行', list(accountsRank.map(({account: a, count, plays, completion, newFollowers, interactions}, index) =>
       `${index+1} ${button(a.name, 'accountDetail', a.id)} ${platformBadge(a.platform)} ${regionBadge(a.region)} ${badge(tierNames[a.tier])}<div class="record-meta">粉丝 ${followersLabel(a)} · 总播放 ${compact(plays)} · 已记录视频 ${count} 条 · 平均播放 ${count ? compact(plays/count) : '—'} · 互动率 ${percent(plays ? 100*interactions/plays : null)} · 平均完播 ${percent(completion)} · 涨粉 ${compact(newFollowers)}</div>${dataBar(a.name, '总播放 ' + exactNumber(plays), leader?.plays ? plays / leader.plays * 100 : 0)}`))) +
     panel('单条排行 Top 5', list(videos.slice(0, 5).map((v, index) =>

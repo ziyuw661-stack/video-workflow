@@ -22,9 +22,8 @@ def synthesize_clone(model, reference, transcript, sentences, destination, portr
         results = list(model.generate(text=sentence, ref_audio=reference, ref_text=transcript))
         if not results:
             raise RuntimeError("Voice clone returned no audio")
-        result = results[-1]
-        signal = np.asarray(result.audio, dtype=np.float32).reshape(-1)
-        rate = int(result.sample_rate)
+        signal = np.concatenate([np.asarray(result.audio, dtype=np.float32).reshape(-1) for result in results])
+        rate = int(results[0].sample_rate)
         if signal.size < rate // 4:
             raise RuntimeError("Voice clone returned insufficient audio")
         start = cursor
@@ -94,10 +93,8 @@ def scene_body(text, max_words=12):
     return " ".join(words[:max_words]) if len(words) > 3 else text[:36]
 
 
-def prepare(request):
-    brief = json.loads(request.read_text(encoding="utf-8"))
+def load_piper_voice(voice_name):
     tools = ROOT.parent / ".video-tools"
-    voice_name = str(brief.get("voice") or "en_US-mike-medium")
     # 前端现在传真实模型 id；这里只兼容旧风格快照里保存过的复合音色名。
     voice_model = {
         "en_US-mike-warm": "en_US-mike-medium",
@@ -105,6 +102,23 @@ def prepare(request):
         "en_US-ljspeech-bright": "en_US-ljspeech-medium",
         "en_US-ljspeech-calm": "en_US-ljspeech-medium",
     }.get(voice_name, voice_name)
+    if not re.fullmatch(r"[a-z]{2}_[A-Z]{2}-[A-Za-z0-9_-]+", voice_model):
+        raise ValueError("Invalid local Piper voice")
+    voices_dir = Path(os.environ.get("WORKBENCH_VOICES_DIR") or tools / "voices")
+    voice_path = voices_dir / (voice_model + ".onnx")
+    if not voice_path.exists():
+        raise FileNotFoundError(f"Piper voice model is not installed: {voice_model}")
+    espeak = tools / "local-python" / "piper" / "espeak-ng-data"
+    return PiperVoice.load(
+        voice_path,
+        download_dir=voices_dir,
+        **({"espeak_data_dir": os.path.relpath(espeak)} if espeak.exists() else {}),
+    )
+
+
+def prepare(request):
+    brief = json.loads(request.read_text(encoding="utf-8"))
+    voice_name = str(brief.get("voice") or "en_US-mike-medium")
     # 放开语言限制：en_US / en_GB / ko_KR / ja_JP / zh_CN / es_ES / fr_FR / de_DE 等均可。
     clone = brief.get("clone") if voice_name.startswith("clone:") else None
     if clone:
@@ -115,17 +129,7 @@ def prepare(request):
         model_name = os.environ.get("WORKBENCH_VOICE_CLONE_MODEL", "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-bf16")
         voice = load_model(model_name)
     else:
-        if not re.fullmatch(r"[a-z]{2}_[A-Z]{2}-[A-Za-z0-9_-]+", voice_model):
-            raise ValueError("Invalid local Piper voice")
-        voices_dir = Path(os.environ.get("WORKBENCH_VOICES_DIR") or tools / "voices")
-        voice_path = voices_dir / (voice_model + ".onnx")
-        if not voice_path.exists():
-            raise FileNotFoundError(f"Piper voice model is not installed: {voice_model}")
-        espeak = tools / "local-python" / "piper" / "espeak-ng-data"
-        voice = PiperVoice.load(
-            voice_path,
-            **({"espeak_data_dir": os.path.relpath(espeak)} if espeak.exists() else {}),
-        )
+        voice = load_piper_voice(voice_name)
     width, height = brief["dimensions"]
     paragraphs = [part for part in re.split(r"\n\s*\n", brief["narration"]) if part.strip()]
     pipeline = brief.get("pipeline") or [brief.get("module", "slideshow")]

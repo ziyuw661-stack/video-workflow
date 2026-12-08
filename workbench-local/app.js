@@ -7,15 +7,22 @@ const routes = {
   styleStudio: ['风格工作室', 'M8 1 14 8 8 15 2 8 8 1Zm0 3v8M4 8h8'],
   today: ['今日', 'M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1Zm-1 10L4 8l1-1 2 2 4-4 1 1z'],
   calendar: ['日历', 'M3 1h1v2h8V1h1v2h2v12H1V3h2Zm-1 6v7h12V7Z'],
-  materials: ['素材', 'M1 3h5l2 2h7v9H1Z'],
+  materials: ['内容灵感', 'M1 3h5l2 2h7v9H1Z'],
   accounts: ['账号与数据', 'M6 2a3 3 0 1 0 0 6 3 3 0 0 0 0-6Zm-5 12v-1a5 5 0 0 1 10 0v1Zm11 0v-1a6 6 0 0 0-1-3 4 4 0 0 1 4 4Z'],
   dashboard: ['看板', 'M2 2h5v5H2zM9 2h5v5H9zM2 9h5v5H2zM9 9h5v5H9z'],
-  operations: ['AI 运营分析', 'M2 13V8h3v5Zm5 0V3h3v10Zm5 0V6h3v7Z'],
+  operations: ['运营分析', 'M2 13V8h3v5Zm5 0V3h3v10Zm5 0V6h3v7Z'],
   review: ['复盘', 'M2 8h3v6H2Zm5-6h3v12H7Zm5 4h2v8h-2Z'],
   revenue: ['变现', 'M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1Zm-.6 2h1.2v1c1.3.2 2 .9 2 1.9H9.3c0-.4-.4-.7-1.1-.7-.7 0-1 .2-1 .6 0 1 3.6.4 3.6 2.8 0 1.2-.9 1.9-2.2 2.1v1.2H7.4v-1.2C6 10.5 5.2 9.7 5.2 8.6h1.4c0 .6.6.9 1.4.9s1.2-.2 1.2-.7c0-1-3.6-.4-3.6-2.8 0-1 .7-1.8 1.8-2Z'],
   pricing: ['套餐与用量', 'M2 3h12v10H2zM4 6h8M4 9h5'],
+  channelPublish: ['发布', 'M3 1h1v2h8V1h1v2h2v12H1V3h2Zm-1 6v7h12V7Z'],
+  channelInsights: ['分析', 'M2 13V8h3v5Zm5 0V3h3v10Zm5 0V6h3v7Z'],
 };
 const defaultRoute = 'home';
+const navGroups = [
+  ['概览', ['home']],
+  ['内容制作', ['create', 'automation', 'calendar', 'materials']],
+  ['运营管理', ['accounts', 'operations', 'revenue']]
+];
 const themes = { orin: ['ORIN 蓝', '#1d4fb8', '#f8fafc'] };
 const regionNames = { domestic: '国内', overseas: '海外' };
 const tierNames = { lead: '主力号', dist: '分发号', test: '测试号' };
@@ -125,6 +132,8 @@ const safeUrl = value => {
 
 let data, etag, saving = false;
 let route = defaultRoute;
+let selectedChannelId = typeof sessionStorage === 'undefined' ? '' : sessionStorage.getItem('orin-selected-channel') || '';
+const expandedChannels = new Set(selectedChannelId ? [selectedChannelId] : []);
 let scope = 'all';
 let days = 0;
 const savedTheme = localStorage.getItem('wb-theme');
@@ -150,18 +159,26 @@ let teamUser = null;
 let teamMode = false;
 let localSignup = false;
 let teamSessions;
+const profileAvatar = name => teamUser?.avatar
+  ? `<img class="avatar" src="${h(teamUser.avatar)}" alt="" referrerpolicy="no-referrer">`
+  : `<span class="avatar" aria-hidden="true">${h(Array.from(name)[0] || '用')}</span>`;
 const account = id => data.accounts.find(record => String(record.id) === String(id));
 const accountName = id => account(id)?.name || '—';
-const scopedAccounts = () => data.accounts.filter(record => scope === 'all' || record.region === scope);
-const inScope = row => scope === 'all' || account(row.account_id)?.region === scope;
+const scopedAccounts = () => data.accounts.filter(record =>
+  (scope === 'all' || record.region === scope) &&
+  (route !== 'channelInsights' || String(record.id) === selectedChannelId));
+const inScope = row => (scope === 'all' || account(row.account_id)?.region === scope) &&
+  (route !== 'channelInsights' || String(row.account_id) === selectedChannelId);
 const todayTasks = () => data.tasks.filter(task => inScope(task) && task.date <= currentDate() && task.status !== 'done');
 
-function status(message, error = false) {
+function status(message, error = false, page = '') {
+  if (page && page !== route) return;
   const notice = $('status');
   notice.hidden = !message;
   notice.dataset.error = error;
+  notice.dataset.page = message ? page : '';
   notice.querySelector('span').textContent = message;
-  notice.querySelector('button').hidden = !error;
+  notice.querySelector('button').hidden = !message;
 }
 
 function showActionError(error) {
@@ -227,9 +244,16 @@ function render() {
   if (typeof ORIN_I18N !== 'undefined') ORIN_I18N.mount();
   const focus = document.activeElement?.matches(':focus-visible') ? document.activeElement : null;
   const { action, value, change } = focus?.dataset || {};
-  const count = todayTasks().length;
+  const count = data.tasks.filter(task => task.date <= currentDate() && task.status !== 'done').length;
   const sidebarRoute = { dashboard: 'accounts', today: 'calendar', styleStudio: 'create' }[route] || route;
-  $('nav').innerHTML = Object.entries(routes).filter(([key]) => !['dashboard', 'today', 'review', 'styleStudio', 'pricing'].includes(key)).map(([key, [label, icon]]) => `<button type="button" data-action="nav" data-value="${key}"${key === sidebarRoute ? ' aria-current="page"' : ''}><svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="${icon}"/></svg>${label}${key === 'calendar' && count ? `<span class="counter">${count}</span>` : ''}</button>`).join('');
+  if (!account(selectedChannelId) || account(selectedChannelId).region !== 'overseas')
+    selectedChannelId = String(data.accounts.find(row => row.region === 'overseas')?.id || '');
+  $('nav').innerHTML = typeof renderChannelNavigation === 'function'
+    ? renderChannelNavigation(sidebarRoute, count)
+    : navGroups.map(([group, keys]) => `<div class="nav-group"><p class="nav-group-label">${group}</p>${keys.map(key => {
+      const [label, icon] = routes[key];
+      return `<button type="button" data-action="nav" data-value="${key}"${key === sidebarRoute ? ' aria-current="page"' : ''}><svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="${icon}"/></svg>${label}</button>`;
+    }).join('')}</div>`).join('');
   $('breadcrumb').innerHTML = ORIN_I18N.t('Workspace / <b>','工作台 / <b>') + routes[sidebarRoute][0] + '</b>' + (route !== 'dashboard' && scope !== 'all' ? ' ' + button(ORIN_I18N.t(scope === 'domestic' ? 'Domestic ×' : 'International ×', regionNames[scope] + ' ×'), 'scope', 'all', 'scope-reset') : '');
   const accounts = scopedAccounts();
   const visibleFollowers = accounts.reduce((total, row) => total + (Number(accountFollowers(row).followers) || 0), 0);
@@ -237,12 +261,12 @@ function render() {
   $('notifications').innerHTML = '<svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 1.1c2.1 0 3.6 1.7 3.6 4v3.3l1.6 2.4v.6H2.8v-.6l1.6-2.4V5.1c0-2.3 1.5-4 3.6-4Zm-1.9 11.4h3.8a1.9 1.9 0 0 1-3.8 0Z"/></svg>' + (count ? `<span class="counter">${count}</span>` : '');
   $('notifications').setAttribute('aria-label', ORIN_I18N.t(`${count} notifications`, `消息提醒：${count} 件待处理`));
   const displayName = teamUser?.name || operator;
-  const profile = `<span class="profile-layout"><span class="avatar" aria-hidden="true">${h(Array.from(displayName)[0])}</span><strong>${h(displayName)}</strong><span class="profile-arrow" aria-hidden="true">⌄</span></span>`;
+  const profile = `<span class="profile-layout">${profileAvatar(displayName)}<strong>${h(displayName)}</strong><span class="profile-arrow" aria-hidden="true">⌄</span></span>`;
   $('profile').innerHTML = profile;
   if (typeof loadPricingStatus === 'function' && !pricingStatus && !pricingStatusLoading && !pricingStatusError) loadPricingStatus();
   const planId = typeof ORIN_PRICING === 'undefined' ? null : ORIN_PRICING.currentPlan(pricingStatus);
   const planName = planId === 'free' ? ORIN_I18N.t('Free plan','免费方案') : (typeof ORIN_PRICING !== 'undefined' ? ORIN_PRICING.plans.find(plan => plan.id === planId)?.name : '') || ORIN_I18N.t('Plan unavailable','套餐待核对');
-  $('sidebar-profile').innerHTML = `<span class="profile-layout"><span class="avatar" aria-hidden="true">${h(Array.from(displayName)[0])}</span><span class="sidebar-profile-copy"><strong>${h(displayName)}</strong><small>${h(planName)}</small></span><span class="profile-arrow" aria-hidden="true">⌄</span></span>`;
+  $('sidebar-profile').innerHTML = `<span class="profile-layout">${profileAvatar(displayName)}<span class="sidebar-profile-copy"><strong>${h(displayName)}</strong><small>${h(planName)}</small></span><span class="profile-arrow" aria-hidden="true">⌄</span></span>`;
   resetChartTip();
   $('main').dataset.page = route;
   const accountTabs = sidebarRoute === 'accounts' ? `<nav class="row section-tabs" aria-label="账号与数据">
@@ -259,6 +283,7 @@ function render() {
     main.innerHTML = accountTabs + calendarTabs + heading('当前页面暂时打不开', '可以重试，或从左侧打开其他页面。', retry + home);
     return;
   }
+  if (route === 'materials') refreshVisibleMaterialMetrics();
   if (route === 'styleStudio' && typeof loadStyleStudio === 'function') loadStyleStudio().catch(error => status(error.message, true));
   if (typeof ORIN_I18N !== 'undefined') ORIN_I18N.apply(document.body);
   if (focus && !focus.isConnected && (action || change)) {
@@ -269,19 +294,30 @@ function render() {
   }
 }
 
+function closeMobileNavigation() {
+  const toggle = $('mobile-nav-toggle');
+  if (!toggle || typeof toggle.getAttribute !== 'function') return;
+  if (toggle.getAttribute('aria-expanded') !== 'true') return;
+  toggle.setAttribute('aria-expanded', 'false');
+  if ($('nav').contains(document.activeElement)) toggle.focus({ preventScroll: true });
+}
+
 function navigate(target, replace = false) {
   if (target === 'review') {
     target = 'dashboard';
     replace = true;
   }
   if (!Object.hasOwn(routes, target)) return;
+  closeMobileNavigation();
+  const noticePage = $('status').dataset.page;
+  if (noticePage && noticePage !== target) status('');
   route = target;
   if (location.hash.slice(1) !== route) history[replace ? 'replaceState' : 'pushState'](null, '', '#' + route);
   $('search-results').hidden = true;
   document.querySelector('.topbar-search .search').hidden = true;
   $('search-toggle').setAttribute('aria-expanded', 'false');
   render();
-  window.scrollTo(0, 0);
+  if (!replace) window.scrollTo(0, 0);
   if (target === 'automation' || target === 'home') refreshVideoPage();
   if (target === 'materials') refreshSharedLibrary();
 }
@@ -333,11 +369,43 @@ function openProfilePanel(title, content) {
 
 function showProfileInfo() {
   const name = teamUser?.name || operator;
-  openProfilePanel('个人信息', `
-    <div class="account-menu-identity"><span class="avatar" aria-hidden="true">${h(Array.from(name)[0])}</span>
+  const dialog = openProfilePanel('个人信息', `
+    <div class="account-menu-identity">${profileAvatar(name)}
       <div><strong>${h(name)}</strong>${teamUser ? `<p class="account-menu-email">${h(teamUser.email)}</p>` : ''}</div>
       ${teamUser ? `<span class="account-menu-role">${teamUser.role === 'owner' ? '团队管理员' : '团队成员'}</span>` : ''}
-    </div>`);
+    </div>
+    ${teamUser ? `<section class="profile-section"><h3>我的资料</h3>
+      <form class="profile-name-form"><label>显示名称<input name="name" required maxlength="40" value="${h(name)}" autocomplete="name"></label>
+      <div class="profile-form-footer"><p class="form-error" role="alert" hidden></p><p class="policy-saved" role="status" hidden>名称已保存。</p><button class="primary">保存名称</button></div></form>
+      <div class="profile-readonly"><span>登录邮箱</span><strong>${h(teamUser.email)}</strong></div>
+      <div class="profile-readonly"><span>登录方式</span><strong>邮箱密码${teamUser.googleLinked ? ' · Google 已关联' : ' · Google 未关联'}</strong></div>
+    </section>
+    <section class="profile-section"><h3>账户安全</h3><p class="profile-help">修改密码后，其他设备需要重新登录。</p>
+      <form class="profile-password-form"><label>当前密码<input name="currentPassword" type="password" required autocomplete="current-password"></label>
+      <label>新密码<input name="newPassword" type="password" required minlength="12" maxlength="128" autocomplete="new-password"></label>
+      <div class="profile-form-footer"><p class="form-error" role="alert" hidden></p><p class="policy-saved" role="status" hidden>密码已更新。</p><button>修改密码</button></div></form></section>` : ''}
+    <section class="profile-section"><h3>平台账号</h3><p class="profile-help">发布和数据读取授权在各平台账号中管理。</p>
+      <button type="button" class="profile-channels-button">查看平台连接</button></section>`);
+  dialog.querySelector('.account-menu').classList.add('profile-menu');
+  dialog.querySelector('.profile-channels-button').addEventListener('click', () => { dialog.close(); navigate('accounts'); });
+  const bindForm = (selector, action, success) => dialog.querySelector(selector)?.addEventListener('submit', async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const button = form.querySelector('button');
+    const error = form.querySelector('.form-error');
+    const saved = form.querySelector('.policy-saved');
+    error.hidden = true; saved.hidden = true; button.disabled = true;
+    try { success(await teamRequest(action, Object.fromEntries(new FormData(form))), form); saved.hidden = false; }
+    catch (problem) { error.textContent = problem.message; error.hidden = false; }
+    finally { button.disabled = false; }
+  });
+  bindForm('.profile-name-form', 'profile', result => {
+    teamUser = result.user;
+    dialog.querySelector('.account-menu-identity strong').textContent = result.user.name;
+    dialog.querySelector('.account-menu-identity .avatar').outerHTML = profileAvatar(result.user.name);
+    render();
+  });
+  bindForm('.profile-password-form', 'change-password', (_result, form) => form.reset());
 }
 
 async function leaveWorkspace() {
@@ -407,91 +475,191 @@ async function teamRequest(action, body) {
   return response.json();
 }
 
-let accessCarousel;
-
-function startAccessCarousel(page) {
-  accessCarousel?.abort();
-  accessCarousel = new AbortController();
-  const { signal } = accessCarousel;
-  const photos = [...page.querySelectorAll('.access-photo')];
-  const dots = [...page.querySelectorAll('.access-dot')];
-  const motion = matchMedia('(prefers-reduced-motion: reduce)');
-  const decoded = photos.map(photo => photo.decode().then(() => true, () => false));
-  let active = 0;
-  let timer;
-  let selection = 0;
-
-  function schedule() {
-    clearTimeout(timer);
-    if (!document.hidden && !motion.matches && page.isConnected) {
-      timer = setTimeout(() => select((active + 1) % photos.length), 7000);
-    }
-  }
-
-  async function select(index) {
-    const request = ++selection;
-    clearTimeout(timer);
-    const ready = await decoded[index];
-    if (signal.aborted || request !== selection) return;
-    if (ready && index !== active) {
-      photos.forEach((photo, i) => photo.classList.toggle('is-active', i === index));
-      dots.forEach((dot, i) => dot.setAttribute('aria-pressed', String(i === index)));
-      const drift = photos[index].getAnimations().find(animation => animation.animationName === 'access-drift');
-      if (drift) drift.currentTime = 0;
-      active = index;
-    }
-    schedule();
-  }
-
-  function syncVisibility() {
-    page.classList.toggle('access-paused', document.hidden);
-    schedule();
-  }
-
-  dots.forEach((dot, index) => dot.addEventListener('click', () => select(index), { signal }));
-  document.addEventListener('visibilitychange', syncVisibility, { signal });
-  motion.addEventListener('change', syncVisibility, { signal });
-  signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
-  syncVisibility();
-}
-
-function renderAccessPage(title, content) {
+function renderAccessPage(title, lead, { registering, invitation }) {
   document.body.classList.add('team-signed-out');
-  const t = ORIN_I18N.t;
-  const logo = document.querySelector('.brand-night')?.getAttribute('src');
-  const features = [
-    [t('Personal styles','个人风格'), t('Save and reuse your creative direction','保存并复用创作规则'), 'M13 2 4 14h7l-1 8 10-12h-7z'],
-    [t('Video creation','视频创作'), t('From a brief to a finished video','从创意到成片'), 'm12 3 9 5-9 5-9-5z M3 12l9 5 9-5 M3 16l9 5 9-5'],
-    [t('Channel operations','账号运营'), t('Organize, review, and publish','管理、审核与发布'), 'M4 20v-6h3v6z M10 20V9h3v11z M16 20V4h3v16z']
+  const language = ORIN_I18N.language;
+  const icon = path => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${path}"></path></svg>`;
+  const arrow = icon('M4 12h15m-6-6 6 6-6 6');
+  const nav = [['examples', '视频示例'], ['workflow', '制作流程'], ['platforms', '平台连接'], ['styles', '风格'], ['faq', '常见问题']];
+  const plans = typeof ORIN_PRICING === 'undefined' ? [] : ORIN_PRICING.plans.filter(plan => plan.id !== 'team');
+  if (plans.length) nav.splice(4, 0, ['plans', '套餐']);
+  const steps = [
+    ['选题与脚本', '写下选题，或从现有文稿和参考素材开始。', 'M4 4h16v12H9l-5 4zm4 5h8m-8 3h5'],
+    ['风格与制作', '选画面、配音和画幅，看看成片效果。', 'm12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5m-18 4 9 5 9-5'],
+    ['审片与排期', '看完成片，把下一步安排进日历。', 'M4 6h16v14H4zm0 4h16M8 3v5m8-5v5m-7 7 2 2 4-4']
   ];
-  $('main').innerHTML = `<div class="team-access">
-    <div class="access-backdrop" aria-hidden="true">
-      <img class="access-photo access-landscape is-active" src="/assets/orin-login-landscape-v2.webp" alt="" fetchpriority="high">
-      <img class="access-photo access-creator" src="/assets/orin-login-creator-v1.webp" alt="" fetchpriority="low">
+  const featuredTitle = '城市醒来之前';
+  const otherWorks = [
+    ['一口锅的晚餐', '生活', 'lifestyle'],
+    ['天空为什么是蓝色的', '科普', 'science'],
+    ['小狐狸的回家路', '动画', 'animation'],
+    ['修表师的一天', '人物', 'profile']
+  ];
+  const styles = [
+    ['Whiteboard', '干净白板，大字标题', 'whiteboard'],
+    ['Warm Paper', '柔和纸面，平静配音', 'paper'],
+    ['Studio Dark', '深色影棚，锐利图表', 'studio']
+  ];
+  const platforms = ['YouTube', 'TikTok', 'Instagram', 'Facebook'];
+  const questions = [
+    ['视频制作', [
+      ['从哪里开始制作第一条视频？', '在「创建视频」输入选题、创作描述或完整文稿，再选择风格和制作设置。'],
+      ['可以用自己的文稿和参考素材吗？', '可以。创建视频时可粘贴或上传文稿，也可以从素材库导入参考。'],
+      ['可以做横屏和竖屏视频吗？', '可以。在制作设置中选择横屏 16:9 或竖屏 9:16，具体选项取决于所选风格。'],
+      ['能保存并复用自己的风格吗？', '可以。在风格工作室保存常用设置，创建下一条视频时可以再次选用。']
+    ]],
+    ['频道与账号', [
+      ['一定要先连接频道吗？', '可以先制作和预览视频，根据需要再连接频道。'],
+      ['发布前可以先审片吗？', '可以。在视频管理里打开成片，预览后再安排下一步。'],
+      ['注册账号需要邀请吗？', localSignup ? '可以直接用邮箱注册。密码至少 12 位。' : '团队账号通过管理员邀请注册。'],
+      ['在哪里查看套餐和用量？', '登录后，在账号菜单里打开「套餐与用量」。']
+    ]]
+  ];
+  const entryLabel = registering ? '创建账号' : '开始创作';
+  const loginLink = invitation ? '/' : '#access-login';
+  const registerLink = localSignup ? '#register' : '#access-faq';
+  const openLogin = invitation ? '' : ' data-access-jump';
+  const channelStrip = (id, placement) => `<section class="access-channel-strip ${placement}" id="${id}" aria-label="连接你的频道" tabindex="-1">
+    <h2>连接你的频道</h2>
+    <ul class="access-channel-list">${platforms.map(name => `<li>
+      ${platformIcon(name)}<span>${name}</span>
+    </li>`).join('')}</ul>
+  </section>`;
+  $('main').innerHTML = `<div class="team-access notranslate" id="access-top" tabindex="-1" translate="no">
+    <header class="access-header">
+      <div class="access-wrap access-nav">
+        <a class="access-brand" href="#access-top" data-access-jump aria-label="ORIN">
+          <img src="/assets/orin-login-logo.webp" alt="ORIN" width="128" height="43">
+        </a>
+        <nav class="access-nav-links" aria-label="产品导航">
+          ${nav.map(([id, label]) => `<a href="#access-${id}" data-access-jump>${label}</a>`).join('')}
+        </nav>
+        <div class="access-nav-actions">
+          <div class="access-language" role="group" aria-label="Language / 语言">
+            <button type="button" lang="zh-CN" data-access-lang="zh-CN" aria-pressed="${language === 'zh-CN'}">中文</button>
+            <button type="button" lang="en" data-access-lang="en" aria-pressed="${language === 'en'}">EN</button>
+          </div>
+          ${localSignup && !registering ? '<a class="access-button access-button-quiet" href="#access-login" data-access-jump>登录</a><a class="access-button access-button-strong" href="#register">创建账号</a>'
+            : `<a class="access-button access-button-strong" href="#access-login" data-access-jump>${entryLabel}</a>`}
+        </div>
+      </div>
+    </header>
+
+    <div class="access-intro">
+    <section class="access-wrap access-hero" aria-labelledby="access-headline">
+        <div class="access-story">
+          <h1 id="access-headline"><span>从一个想法，</span> <span>到一条视频。</span></h1>
+          <p>写下选题，选好风格，在 ORIN 制作和审片。</p>
+          <div class="access-hero-actions">
+            <a class="access-button access-button-strong" href="#access-login" data-access-jump>${entryLabel}${arrow}</a>
+            <a class="access-text-link" href="#access-examples" data-access-jump>查看视频示例</a>
+          </div>
+          ${channelStrip('access-platforms', 'access-channel-strip-left')}
+        </div>
+
+        <section class="team-login" id="access-login" aria-labelledby="team-login-title" tabindex="-1">
+          <h2 id="team-login-title">${title}</h2>
+          <p class="access-lead">${lead}</p>
+          ${localSignup ? `<nav class="access-account-mode" aria-label="账号入口">
+            <a href="${registering ? '/' : '#access-login'}"${registering ? '' : ' data-access-jump aria-current="page"'}>登录</a>
+            <a href="${registerLink}"${registering ? ' aria-current="page"' : ''}>创建账号</a>
+          </nav>` : ''}
+          ${registering ? '' : `<div class="access-google" hidden><button type="button" class="google-login-button" aria-label="使用 Google 账号登录">
+        <svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9 3.6l6.7-6.7C35.6 2.5 30.2 0 24 0 14.6 0 6.5 5.4 2.6 13.3l7.8 6.1C12.3 13.7 17.7 9.5 24 9.5z"/><path fill="#4285F4" d="M46.9 24.5c0-1.6-.2-3.1-.4-4.5H24v9h12.8c-.6 2.9-2.2 5.4-4.6 7.1l7.3 5.7c4.7-4.3 7.4-10.6 7.4-17.3z"/><path fill="#FBBC05" d="M10.4 28.6A14.7 14.7 0 0 1 9.5 24c0-1.6.3-3.1.8-4.6l-7.8-6.1A23.8 23.8 0 0 0 0 24c0 3.9.9 7.5 2.6 10.7l7.8-6.1z"/><path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.3-5.7c-2 1.4-4.9 2.2-8.6 2.2-6.3 0-11.7-4.2-13.6-9.9l-7.8 6.1C6.5 42.6 14.6 48 24 48z"/></svg>
+        <span>使用 Google 账号登录</span></button>
+            <div class="login-alternative"><span>或</span></div>
+            <p class="google-login-error form-error" role="alert" hidden></p>
+          </div>`}
+          <form class="access-form">
+            ${registering ? '<div class="access-field"><label for="access-name">姓名</label><input id="access-name" name="name" autocomplete="name" required maxlength="40"></div>' : ''}
+            <div class="access-field"><label for="access-email">邮箱</label>
+              <input id="access-email" name="email" type="email" autocomplete="username" placeholder="name@example.com" required maxlength="254">
+            </div>
+            <div class="access-field"><label for="access-password">密码</label>
+              <div class="access-password">
+                <input id="access-password" name="password" type="password" autocomplete="${registering ? 'new-password' : 'current-password'}" required minlength="12" maxlength="128"${registering ? ' placeholder="至少 12 位"' : ''}>
+                <button type="button" aria-label="显示密码" aria-controls="access-password" aria-pressed="false">${icon('M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Zm13 0a3 3 0 1 0-6 0 3 3 0 0 0 6 0Z')}<span aria-hidden="true"></span></button>
+              </div>
+            </div>
+            <p class="form-error" role="alert" hidden></p>
+            <button type="submit" class="access-button access-button-strong">${registering ? '创建账号' : '登录'}${arrow}</button>
+          </form>
+          ${registering ? '<p class="access-login-help"><a href="/">已有账号，返回登录</a></p>'
+            : localSignup ? '' : `<p class="access-login-help"><a href="${registerLink}" data-access-jump>如何加入团队？</a></p>`}
+        </section>
+        <a class="access-scroll-cue" href="#access-examples" data-access-jump aria-label="向下查看视频示例">
+          <svg viewBox="0 0 50 74" width="38" height="54" aria-hidden="true">
+            <path d="M26 5C10 10 9 24 18 26c8 2 22-11 25-4 6 12-20 27-30 23-9-4 4-18 13-14 8 4 0 17-1 27" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="5 6"/>
+            <path d="m18 60 7 10 7-10z" fill="currentColor"/>
+          </svg>
+        </a>
+      </section>
+
+      ${channelStrip('access-platforms-small', 'access-channel-strip-small access-wrap')}
     </div>
-    <section class="team-access-intro" aria-label="ORIN">
-      ${logo ? `<img class="access-logo" src="${h(logo)}" alt="ORIN">` : '<strong class="access-wordmark">ORIN</strong>'}
-      <div class="access-story" lang="${ORIN_I18N.language}">
-        <h1>${t('Videos in your own style','用自己的风格创作视频')}</h1>
-        <p>${t('Create a style, produce videos, and manage your channels.','建立个人风格、制作视频并管理运营账号。')}</p>
-        <ul class="access-features">${features.map(([name, description, icon]) => `<li>
-          <span class="access-feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="${icon}"></path></svg></span>
-          <div><strong>${name}</strong><span>${description}</span></div></li>`).join('')}</ul>
+
+    <section class="access-section access-showcase" id="access-examples" tabindex="-1">
+      <div class="access-wrap">
+        <div class="access-section-head"><h2>每次都有独特的视频</h2><p>选择任何领域的视频</p></div>
+        <div class="access-showcase-grid">
+        <figure class="access-featured-work">
+          <div class="access-work-cover" aria-hidden="true"></div>
+          <figcaption><strong>${featuredTitle}</strong></figcaption>
+        </figure>
+        <ul class="access-more-works">
+          ${otherWorks.map(([title, category, cover]) => `<li>
+            <div class="access-card-cover" data-cover="${cover}" aria-hidden="true"></div>
+            <strong>${title}</strong><span>${category}</span>
+          </li>`).join('')}
+        </ul>
+        </div>
       </div>
     </section>
-    <section class="team-login" aria-labelledby="team-login-title">
-      <div class="team-login-content">
-        <img class="access-panel-logo" src="/assets/orin-login-logo.webp" alt="ORIN" width="166" height="52">
-        <h2 id="team-login-title">${title}</h2>${content}
-      </div>
-    </section>
-    <div class="access-dots" role="group" aria-label="登录背景">
-      <button type="button" class="access-dot" aria-label="雪山风光" aria-pressed="true"></button>
-      <button type="button" class="access-dot" aria-label="创作者工作室" aria-pressed="false"></button>
-    </div>
+
+      <section class="access-section" id="access-workflow" tabindex="-1">
+        <div class="access-wrap access-feature-split">
+        <div class="access-section-head"><h2>怎么制作视频</h2></div>
+        <div class="access-steps">${steps.map(([name, description, path], index) => `<article class="access-tile">
+          <span class="access-icon">${icon(path)}</span><div class="access-step-copy"><h3>${name}</h3><p>${description}</p></div><span class="access-step-number">0${index + 1}</span>
+        </article>`).join('')}</div>
+        </div>
+      </section>
+
+      <section class="access-section" id="access-styles" tabindex="-1">
+        <div class="access-wrap">
+        <div class="access-section-head"><h2>创作风格</h2></div>
+        <div class="access-styles">${styles.map(([name, description, theme]) => `<article class="access-style">
+          <div class="access-style-art" data-style="${theme}">${name}</div>
+          <div class="access-style-body"><span>${description}</span></div>
+        </article>`).join('')}</div>
+        </div>
+      </section>
+
+      ${plans.length ? `<section class="access-section" id="access-plans" tabindex="-1">
+        <div class="access-wrap">
+        <div class="access-section-head"><h2>套餐与用量</h2></div>
+        <div class="access-plans">${plans.map(plan => `<article class="access-plan${plan.id === 'creator' ? ' access-plan-featured' : ''}">
+          <span class="access-plan-tag">${plan.name}</span><h3>${plan.monthly ? 'US$' + plan.monthly : '免费'}</h3>
+          <p><span>${plan.monthly ? '月付参考价' : '免费方案'}</span> · ${plan.credits} <span>生成积分</span></p>
+          <a class="access-button ${plan.id === 'creator' ? 'access-button-strong' : 'access-button-quiet'}" href="#pricing" data-access-pricing>登录后查看套餐</a>
+        </article>`).join('')}</div>
+        </div>
+      </section>` : ''}
+
+      <section class="access-section" id="access-faq" tabindex="-1">
+        <div class="access-wrap">
+        <div class="access-section-head"><h2>常见问题</h2></div>
+        <div class="access-questions">${questions.map(([group, entries]) => `<div class="access-question-group">
+          <h3>${group}</h3>
+          ${entries.map(([question, answer]) => `<div class="access-answer"><h4>${question}</h4><p>${answer}</p></div>`).join('')}
+        </div>`).join('')}</div>
+        </div>
+      </section>
+    <footer class="access-footer">
+      <div class="access-wrap"><span>© ${new Date().getFullYear()} ORIN</span><a href="${loginLink}"${openLogin}>${invitation ? '返回登录' : entryLabel}</a></div>
+    </footer>
   </div>`;
-  startAccessCarousel($('main').querySelector('.team-access'));
-  if (typeof ORIN_I18N !== 'undefined') ORIN_I18N.apply($('main'));
+  ORIN_I18N.apply($('main'));
 }
 
 function expireTeamSession() {
@@ -505,34 +673,31 @@ function expireTeamSession() {
 }
 
 function teamLogin(expired = false) {
+  const accessLanguage = localStorage.getItem('orin-access-language');
+  ORIN_I18N.set(accessLanguage === 'en' || accessLanguage === 'zh-CN'
+    ? accessLanguage
+    : /^zh(?:-|$)/i.test(navigator.language) ? 'zh-CN' : 'en');
   const invitation = localSignup ? null : new URLSearchParams(location.hash.slice(1)).get('invite');
   const registering = localSignup ? location.hash === '#register' : Boolean(invitation);
   const googleResult = new URLSearchParams(location.search).get('google');
   if (googleResult) history.replaceState(null, '', location.pathname + location.hash);
   const lead = googleResult ? (googleResult === 'account' ? '该 Google 邮箱尚未关联 ORIN 账号，请先注册或用邮箱密码登录。' : 'Google 登录未完成，请重试。') : expired ? '登录已过期，请重新登录。' : registering
     ? (localSignup ? '输入邮箱并设置密码，创建本机账号。' : '使用邀请指定的邮箱，设置你自己的密码。')
-    : '一站式视频创作与运营平台';
-  renderAccessPage(registering ? '注册 ORIN 账号' : '欢迎登录 ORIN',
-    `<p>${lead}</p>
-    <form><label class="login-language">Language / 语言 <select class="login-language-select"><option value="en"${ORIN_I18N.language === 'en' ? ' selected' : ''}>English</option><option value="zh-CN"${ORIN_I18N.language === 'zh-CN' ? ' selected' : ''}>简体中文</option></select></label>
-      ${registering ? '<label>姓名<input name="name" autocomplete="name" required maxlength="40"></label>' : ''}
-      <label>邮箱<input name="email" type="email" autocomplete="username" placeholder="name@example.com" required maxlength="254"></label>
-      <label>密码<input name="password" type="password" autocomplete="${registering ? 'new-password' : 'current-password'}"${registering ? ' placeholder="至少 12 位"' : ''} required minlength="12" maxlength="128"></label>
-      <p class="form-error" role="alert" hidden></p>
-      <button class="primary">${registering ? '注册并进入工作台' : '登录'}</button>
-    </form>
-    ${registering ? '' : `<div class="login-alternative"><span>或</span></div>
-      <button type="button" class="google-login-button" hidden aria-label="使用 Google 账号登录">
-        <svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9 3.6l6.7-6.7C35.6 2.5 30.2 0 24 0 14.6 0 6.5 5.4 2.6 13.3l7.8 6.1C12.3 13.7 17.7 9.5 24 9.5z"/><path fill="#4285F4" d="M46.9 24.5c0-1.6-.2-3.1-.4-4.5H24v9h12.8c-.6 2.9-2.2 5.4-4.6 7.1l7.3 5.7c4.7-4.3 7.4-10.6 7.4-17.3z"/><path fill="#FBBC05" d="M10.4 28.6A14.7 14.7 0 0 1 9.5 24c0-1.6.3-3.1.8-4.6l-7.8-6.1A23.8 23.8 0 0 0 0 24c0 3.9.9 7.5 2.6 10.7l7.8-6.1z"/><path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.3-5.7c-2 1.4-4.9 2.2-8.6 2.2-6.3 0-11.7-4.2-13.6-9.9l-7.8 6.1C6.5 42.6 14.6 48 24 48z"/></svg>
-        <span>使用 Google 账号登录</span></button>
-      <p class="google-login-error form-error" role="alert" hidden></p>`}
-    ${registering ? '<a class="team-login-help" href="/">已有账号，返回登录</a>'
-      : localSignup ? '<a class="team-login-help" href="#register">没有账号？立即注册</a>' : '<p class="team-login-help">第一次加入？请打开管理员发给你的邀请链接完成注册。</p>'}`);
-  $('main').querySelector('form').addEventListener('submit', async event => {
+    : '登录后继续制作和管理你的视频。';
+  renderAccessPage(registering ? '注册 ORIN 账号' : '欢迎登录 ORIN', lead, { registering, invitation });
+  const page = $('main').querySelector('.team-access');
+  const form = page.querySelector('.access-form');
+  const submit = form.querySelector('button[type="submit"]');
+  const error = form.querySelector('.form-error');
+  const password = form.elements.password;
+  const showPassword = form.querySelector('.access-password button');
+  showPassword.addEventListener('click', () => {
+    const visible = password.type === 'password';
+    password.type = visible ? 'text' : 'password';
+    showPassword.setAttribute('aria-pressed', String(visible));
+  });
+  form.addEventListener('submit', async event => {
     event.preventDefault();
-    const form = event.currentTarget;
-    const submit = form.querySelector('button');
-    const error = form.querySelector('.form-error');
     submit.disabled = true;
     error.hidden = true;
     try {
@@ -544,17 +709,43 @@ function teamLogin(expired = false) {
     } catch (problem) {
       error.textContent = problem.message;
       error.hidden = false;
+      ORIN_I18N.apply(page);
       submit.disabled = false;
     }
   });
-  $('main').querySelector('.login-language-select').addEventListener('change', event => { ORIN_I18N.set(event.target.value); teamLogin(expired); });
-  const googleButton = $('main').querySelector('.google-login-button');
+
+  for (const link of page.querySelectorAll('[data-access-jump]')) {
+    link.addEventListener('click', event => {
+      event.preventDefault();
+      const destination = document.getElementById(link.hash.slice(1));
+      destination.focus({ preventScroll: true });
+      destination.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
+    });
+  }
+  for (const link of page.querySelectorAll('[data-access-pricing]')) {
+    link.addEventListener('click', event => {
+      event.preventDefault();
+      if (!registering) history.replaceState(null, '', '#pricing');
+      const login = page.querySelector('#access-login');
+      login.focus({ preventScroll: true });
+      login.scrollIntoView({ behavior: 'auto' });
+    });
+  }
+  const languages = [...page.querySelectorAll('[data-access-lang]')];
+  for (const button of languages) {
+    button.addEventListener('click', () => {
+      localStorage.setItem('orin-access-language', button.dataset.accessLang);
+      ORIN_I18N.set(button.dataset.accessLang);
+      for (const option of languages) option.setAttribute('aria-pressed', String(option === button));
+    });
+  }
+  const googleButton = page.querySelector('.google-login-button');
   if (googleButton) {
     fetch('/api/team/google/status').then(response => response.json()).then(config => {
-      googleButton.hidden = !config.available;
+      googleButton.closest('.access-google').hidden = !config.available;
     }).catch(() => {});
     googleButton.addEventListener('click', async () => {
-      const error = $('main').querySelector('.google-login-error');
+      const error = page.querySelector('.google-login-error');
       googleButton.disabled = true;
       error.hidden = true;
       try {
@@ -562,21 +753,22 @@ function teamLogin(expired = false) {
         if (!response.ok) throw new Error(await response.text());
         const { url } = await response.json();
         location.assign(url);
-      } catch (problem) { error.textContent = problem.message; error.hidden = false; googleButton.disabled = false; }
+      } catch (problem) { error.textContent = problem.message; error.hidden = false; ORIN_I18N.apply(page); googleButton.disabled = false; }
     });
   }
 }
 
 function showProfileSettings() {
   const dialog = openProfilePanel('设置', `
-    <section class="account-menu-section"><h3>语言与外观</h3><div id="profile-language-slot"></div><div class="row"><button type="button" class="account-mode-button"></button><div id="profile-themes" class="row" role="group" aria-label="界面颜色"></div></div></section>
-    <section class="account-menu-section"><h3>视频发布审核</h3><p>定时任务生成成片后，默认如何进入发布流程。</p>
-      <form class="video-review-policy"><label>默认方式<select name="mode"><option value="human"${data.settings?.videoReviewMode === 'automatic' ? '' : ' selected'}>人工审核后发布</option><option value="automatic"${data.settings?.videoReviewMode === 'automatic' ? ' selected' : ''}>通过技术检查后自动发布</option></select></label>
-      <p>自动发布仅适用于已授权的 YouTube 定时任务，须设置至少晚于生成 60 分钟的发布时间，并填写平台内容声明。从此后入队的任务生效；已有待审核成片不变。</p>
-      <p class="form-error" role="alert" hidden></p><p class="policy-saved" role="status" hidden>审核设置已保存。</p><button class="primary">保存审核设置</button></form></section>
-    ${teamUser?.role === 'owner' ? `<section class="account-menu-section"><h3>迁移到新电脑</h3>
-      <p>下载仅包含你的运营数据、共享素材表及你的私有媒体和授权文件的迁移包。其他成员的账号与私有文件不会进入包内。文件含敏感授权，请私下保存；在新电脑恢复前先停止旧电脑上的自动任务。</p>
-      <a href="/api/team/migration-export" download="orin-personal-migration.tar.gz">下载个人迁移包</a></section>` : ''}
+    <section class="settings-section"><header class="settings-section-heading"><h3>语言与外观</h3><p>调整工作台的显示方式。</p></header>
+      <div class="settings-row"><span>界面语言</span><div id="profile-language-slot"></div></div>
+      <div class="settings-row"><span>显示模式</span><button type="button" class="account-mode-button"></button></div>
+      <div class="settings-row"><label for="default-landing-page">登录后打开</label><select id="default-landing-page" aria-label="登录后打开">
+        <option value="home">首页</option><option value="automation">视频管理</option><option value="accounts">账号管理</option></select></div></section>
+    <section class="settings-section"><header class="settings-section-heading"><h3>视频发布审核</h3><p>设置新生成视频进入发布流程的方式。</p></header>
+      <form class="video-review-policy"><label class="settings-field">默认处理方式<select name="mode"><option value="human"${data.settings?.videoReviewMode === 'automatic' ? '' : ' selected'}>人工审核后发布</option><option value="automatic"${data.settings?.videoReviewMode === 'automatic' ? ' selected' : ''}>通过技术检查后自动发布</option></select></label>
+      <details class="settings-details"><summary>自动发布的适用条件</summary><p>仅适用于已授权的 YouTube 定时任务。须设置至少晚于生成 60 分钟的发布时间，并填写平台内容声明。只对之后入队的任务生效；已有待审核成片不变。</p></details>
+      <div class="settings-actions"><p class="form-error" role="alert" hidden></p><p class="policy-saved" role="status" hidden>审核设置已保存。</p><button class="primary">保存审核设置</button></div></form></section>
     ${!localSignup && teamUser?.role === 'owner' ? `<details class="account-menu-section"><summary>邀请成员</summary>
       <form class="team-invite">
         <div class="account-menu-form"><label>成员邮箱<input type="email" name="email" required maxlength="254" autocomplete="off" placeholder="name@example.com"></label>
@@ -589,10 +781,25 @@ function showProfileSettings() {
           <p class="team-copy-status" role="status"></p>
         </div>
       </form></details>` : ''}`);
+  dialog.querySelector('.account-menu').classList.add('settings-menu');
+  const reviewMode = dialog.querySelector('.video-review-policy select[name="mode"]');
+  const conditions = dialog.querySelector('.settings-details');
+  const updateConditions = () => { conditions.open = reviewMode.value === 'automatic'; };
+  reviewMode.addEventListener('change', updateConditions);
+  updateConditions();
   const modeButton = dialog.querySelector('.account-mode-button');
   const updateModeButton = () => { modeButton.textContent = mode === 'night' ? '切到日间模式' : '切到夜间模式'; };
   modeButton.addEventListener('click', () => { applyMode(mode === 'night' ? 'day' : 'night'); updateModeButton(); });
   updateModeButton();
+  const landingPage = dialog.querySelector('#default-landing-page');
+  landingPage.value = ['home', 'automation', 'accounts'].includes(data.settings?.defaultLandingPage) ? data.settings.defaultLandingPage : 'home';
+  landingPage.addEventListener('change', async () => {
+    const previous = data.settings?.defaultLandingPage || 'home';
+    landingPage.disabled = true;
+    try { await persist(next => { next.settings.defaultLandingPage = landingPage.value; }); status('默认页面已保存。'); }
+    catch (problem) { landingPage.value = previous; status(problem.message, true); }
+    finally { landingPage.disabled = false; }
+  });
   ORIN_I18N.mount();
   applyTheme();
   dialog.querySelector('.video-review-policy')?.addEventListener('submit', async event => {
@@ -657,6 +864,17 @@ Object.assign(actions, {
   export: exportData, import: () => $('import-file').click()
 });
 
+$('mobile-nav-toggle')?.addEventListener('click', event => {
+  const toggle = event.currentTarget;
+  if (toggle.getAttribute('aria-expanded') === 'true') closeMobileNavigation();
+  else toggle.setAttribute('aria-expanded', 'true');
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && (event.target === $('mobile-nav-toggle') || $('nav').contains(event.target))) {
+    closeMobileNavigation();
+  }
+});
+
 $('dismiss-status').addEventListener('click', () => status(''));
 document.addEventListener('click', event => {
   const target = event.target.closest('[data-action]');
@@ -703,7 +921,7 @@ $('search-results').addEventListener('keydown', event => {
 });
 function openNotifications() {
   if (!data) return;
-  const tasks = todayTasks().sort((a, b) => a.date.localeCompare(b.date));
+  const tasks = data.tasks.filter(task => task.date <= currentDate() && task.status !== 'done').sort((a, b) => a.date.localeCompare(b.date));
   const today = currentDate();
   const dialog = $('notifications-dialog');
   dialog.innerHTML = `<header class="notifications-header"><div><h2 id="notifications-title">消息提醒</h2><p>${tasks.length ? `有 ${tasks.length} 件待处理事项` : '目前没有待处理事项'}</p></div><button type="button" class="notifications-close" aria-label="关闭消息提醒">×</button></header>
@@ -768,7 +986,9 @@ window.addEventListener('DOMContentLoaded', async () => {
     etag = response.headers.get('ETag');
     data = snapshot;
     if (typeof ORIN_I18N !== 'undefined') ORIN_I18N.init(snapshot);
-    navigate(Object.hasOwn(routes, target) ? target : defaultRoute, true);
+    const preferredRoute = ['home', 'automation', 'accounts'].includes(snapshot.settings?.defaultLandingPage)
+      ? snapshot.settings.defaultLandingPage : defaultRoute;
+    navigate(Object.hasOwn(routes, target) ? target : preferredRoute, true);
     const oauth = new URLSearchParams(location.search);
     const oauthResult = oauth.get('yt');
     if (oauthResult === 'confirm') {

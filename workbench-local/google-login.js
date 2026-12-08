@@ -82,7 +82,13 @@ function createGoogleLogin(origin) {
     const response = await fetch('https://oauth2.googleapis.com/token', { method: 'POST', redirect: 'error',
       body: new URLSearchParams({ client_id: web.client_id, client_secret: web.client_secret, code,
         code_verifier: draft.verifier, redirect_uri: redirectUri, grant_type: 'authorization_code' }), signal: AbortSignal.timeout(30000) });
-    if (!response.ok) throw fail('Google 登录授权交换失败', 502);
+    if (!response.ok) {
+      const problem = await response.json().catch(() => ({}));
+      throw Object.assign(fail('Google 登录授权交换失败', 502), {
+        oauthStatus: response.status,
+        oauthCode: typeof problem.error === 'string' ? problem.error.slice(0, 64) : ''
+      });
+    }
     const tokens = await response.json();
     return identity(tokens.id_token, web, draft.nonce);
   }

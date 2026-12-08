@@ -20,6 +20,7 @@ test('automatic review setting is captured for authorized YouTube jobs and decla
     ...['prepare_narration.py', 'narration_support.py', path.join('team-render', 'produce.py')]
       .map(file => fs.copyFile(path.join(__dirname, 'workflow-runtime', file), path.join(root, 'workflow-runtime', file))),
     fs.writeFile(path.join(workspace, '.video-tools', 'voices', 'en_US-mike-medium.onnx'), ''),
+    fs.writeFile(path.join(workspace, '.video-tools', 'voices', 'en_US-mike-medium.onnx.json'), '{}'),
     fs.writeFile(path.join(privateDir, 'client_secret.json'), JSON.stringify({ installed:{ client_id:'fixture-id',client_secret:'fixture-secret' } })),
     fs.writeFile(path.join(privateDir, 'youtube-1.json'), JSON.stringify({ client_id:'fixture-id',refresh_token:'fixture-token',channelId:'UCYO_jab_esuFRV4b17AJtAw' }))
   ]);

@@ -18,3 +18,6 @@ workbench-local/data.json.*
 workbench-local/video-output/
 !workbench-local/style-demos/slideshow.mp4
 !workbench-local/style-demos/whiteboard-basic.mp4
+
+/.orin-local/
+.DS_Store

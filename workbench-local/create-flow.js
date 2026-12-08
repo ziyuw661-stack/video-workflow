@@ -2,7 +2,7 @@
 
 // Video creation shares style IDs and production endpoints with Style Studio.
 const flow = { step:1, source:'idea', materialId:'', text:'', original:'', optimized:null, useOptimized:false,
-  styleId:null, lockStyle:false, accountId:'', direction:'auto', language:'en-US', ratio:'9:16', duration:'60', recognition:'',
+  styleId:null, lockStyle:false, fromCreatePage:false, accountId:'', direction:'auto', language:'en-US', ratio:'9:16', duration:'60', recognition:'',
   cadence:'once', runAt:'', repeatDays:'2', publishClock:'', autoTopic:true, voice:'en_US-mike-medium',
   title:'', narration:'', narrationEdited:false, manualRatio:false, manualDuration:false,
   jobId:'', scheduleId:'', busy:false, error:'', progress:null };
@@ -26,36 +26,37 @@ const flowOptimizedText = () => {
 };
 const flowAccount = () => scopedAccounts().find(row => String(row.id) === String(flow.accountId));
 const flowOptions = (rows,current) => rows.map(([id,label]) => `<option value="${h(id)}"${String(id) === String(current) ? ' selected' : ''}>${h(label)}</option>`).join('');
+const flowDirections = [['auto','自动匹配'],['期权','期权'],['AI','AI'],['AI宠物','AI 宠物'],['平台热门','平台热门'],['娱乐搞笑','娱乐搞笑']];
 const flowStatus = () => flow.error ? `<p class="flow-error" role="alert">${h(flow.error)}</p>` : '';
 // ---- 创作语言 × 配音音色目录 ----
 // 音色取自 Piper 官方开源音色库 rhasspy/piper-voices（MIT，178 个模型 / 53 种语言）。
 // 每个音色绑定一个独立模型，试听与成片都不再复用同一段录音。
 const FLOW_LANGUAGES = [
-  { id:'en-US', label:'英语 · 美国', native:'English', sample:'Hello, and welcome. This is a short preview of the voice selected for your video narration.' },
-  { id:'en-GB', label:'英语 · 英国', native:'English', sample:'Hello, and welcome. This is a short preview of the voice selected for your video narration.' },
-  { id:'ko-KR', label:'韩语', native:'한국어', sample:'안녕하세요. 이 음성은 영상 나레이션에 사용될 목소리의 미리듣기입니다.' },
-  { id:'ja-JP', label:'日语', native:'日本語', sample:'こんにちは。この音声は動画のナレーションに使われるボイスのプレビューです。' },
-  { id:'zh-CN', label:'中文 · 普通话', native:'中文', sample:'你好，这是一段用于视频旁白的配音试听。' },
-  { id:'es-ES', label:'西班牙语', native:'Español', sample:'Hola, esta es una breve muestra de la voz para la narración de tu vídeo.' },
-  { id:'fr-FR', label:'法语', native:'Français', sample:'Bonjour, ceci est un aperçu de la voix choisie pour la narration de votre vidéo.' },
-  { id:'de-DE', label:'德语', native:'Deutsch', sample:'Hallo, dies ist eine kurze Hörprobe der Stimme für die Vertonung Ihres Videos.' }
+  { id:'en-US', label:'英语 · 美国', native:'English' },
+  { id:'en-GB', label:'英语 · 英国', native:'English' },
+  { id:'ko-KR', label:'韩语', native:'한국어' },
+  { id:'ja-JP', label:'日语', native:'日本語' },
+  { id:'zh-CN', label:'中文 · 普通话', native:'中文' },
+  { id:'es-ES', label:'西班牙语', native:'Español' },
+  { id:'fr-FR', label:'法语', native:'Français' },
+  { id:'de-DE', label:'德语', native:'Deutsch' }
 ];
 const FLOW_VOICES = [
-  { id:'en_US-mike-medium',          name:'Mike',     lang:'en-US', desc:'Male, American, Warm',       model:'en_US-mike-medium.onnx',          pitch:0.88, rate:0.94 },
-  { id:'en_US-ljspeech-medium',      name:'LJSpeech', lang:'en-US', desc:'Female, American, Clear',   model:'en_US-ljspeech-medium.onnx',      pitch:1.08, rate:1.02 },
-  { id:'en_US-amy-low',              name:'Amy',      lang:'en-US', desc:'Female, American, Bright',  model:'en_US-amy-low.onnx',              pitch:1.16, rate:1.06 },
-  { id:'en_US-lessac-medium',        name:'Lessac',   lang:'en-US', desc:'Male, American, Steady',    model:'en_US-lessac-medium.onnx',        pitch:0.94, rate:0.92 },
-  { id:'en_US-ryan-high',            name:'Ryan',     lang:'en-US', desc:'Male, American, Energetic', model:'en_US-ryan-high.onnx',            pitch:1.02, rate:1.10 },
-  { id:'en_GB-alan-medium',          name:'Alan',     lang:'en-GB', desc:'Male, British, Calm',       model:'en_GB-alan-medium.onnx',          pitch:0.90, rate:0.93 },
-  { id:'en_GB-alba-medium',          name:'Alba',     lang:'en-GB', desc:'Female, British, Soft',     model:'en_GB-alba-medium.onnx',          pitch:1.12, rate:0.97 },
-  { id:'en_GB-cori-high',            name:'Cori',     lang:'en-GB', desc:'Female, British, Crisp',    model:'en_GB-cori-high.onnx',            pitch:1.18, rate:1.05 },
-  { id:'ko_KR-kss-medium',           name:'KSS',      lang:'ko-KR', desc:'Female, Korean, Clear',     model:'ko_KR-kss-medium.onnx',           pitch:1.06, rate:0.98 },
-  { id:'ja_JP-hi_fi_captain-medium', name:'Captain',  lang:'ja-JP', desc:'Male, Japanese, Deep',      model:'ja_JP-hi_fi_captain-medium.onnx', pitch:0.84, rate:0.94 },
-  { id:'zh_CN-huayan-medium',        name:'Huayan',   lang:'zh-CN', desc:'Female, Chinese, Warm',     model:'zh_CN-huayan-medium.onnx',        pitch:1.10, rate:0.96 },
-  { id:'zh_CN-chaowen-medium',       name:'Chaowen',  lang:'zh-CN', desc:'Male, Chinese, Steady',     model:'zh_CN-chaowen-medium.onnx',       pitch:0.88, rate:0.93 },
-  { id:'es_ES-sharvard-medium',      name:'Sharvard', lang:'es-ES', desc:'Male, Spanish, Warm',       model:'es_ES-sharvard-medium.onnx',      pitch:0.92, rate:0.97 },
-  { id:'fr_FR-siwis-medium',         name:'Siwis',    lang:'fr-FR', desc:'Female, French, Clear',     model:'fr_FR-siwis-medium.onnx',         pitch:1.12, rate:1.00 },
-  { id:'de_DE-thorsten-medium',      name:'Thorsten', lang:'de-DE', desc:'Male, German, Deep',        model:'de_DE-thorsten-medium.onnx',      pitch:0.86, rate:0.92 }
+  { id:'en_US-mike-medium',          name:'Mike',     lang:'en-US', desc:'Male, American, Warm',       model:'en_US-mike-medium.onnx' },
+  { id:'en_US-ljspeech-medium',      name:'LJSpeech', lang:'en-US', desc:'Female, American, Clear',   model:'en_US-ljspeech-medium.onnx' },
+  { id:'en_US-amy-low',              name:'Amy',      lang:'en-US', desc:'Female, American, Bright',  model:'en_US-amy-low.onnx' },
+  { id:'en_US-lessac-medium',        name:'Lessac',   lang:'en-US', desc:'Male, American, Steady',    model:'en_US-lessac-medium.onnx' },
+  { id:'en_US-ryan-high',            name:'Ryan',     lang:'en-US', desc:'Male, American, Energetic', model:'en_US-ryan-high.onnx' },
+  { id:'en_GB-alan-medium',          name:'Alan',     lang:'en-GB', desc:'Male, British, Calm',       model:'en_GB-alan-medium.onnx' },
+  { id:'en_GB-alba-medium',          name:'Alba',     lang:'en-GB', desc:'Female, British, Soft',     model:'en_GB-alba-medium.onnx' },
+  { id:'en_GB-cori-high',            name:'Cori',     lang:'en-GB', desc:'Female, British, Crisp',    model:'en_GB-cori-high.onnx' },
+  { id:'ko_KR-kss-medium',           name:'KSS',      lang:'ko-KR', desc:'Female, Korean, Clear',     model:'ko_KR-kss-medium.onnx' },
+  { id:'ja_JP-hi_fi_captain-medium', name:'Captain',  lang:'ja-JP', desc:'Male, Japanese, Deep',      model:'ja_JP-hi_fi_captain-medium.onnx' },
+  { id:'zh_CN-huayan-medium',        name:'Huayan',   lang:'zh-CN', desc:'Female, Chinese, Warm',     model:'zh_CN-huayan-medium.onnx' },
+  { id:'zh_CN-chaowen-medium',       name:'Chaowen',  lang:'zh-CN', desc:'Male, Chinese, Steady',     model:'zh_CN-chaowen-medium.onnx' },
+  { id:'es_ES-sharvard-medium',      name:'Sharvard', lang:'es-ES', desc:'Male, Spanish, Warm',       model:'es_ES-sharvard-medium.onnx' },
+  { id:'fr_FR-siwis-medium',         name:'Siwis',    lang:'fr-FR', desc:'Female, French, Clear',     model:'fr_FR-siwis-medium.onnx' },
+  { id:'de_DE-thorsten-medium',      name:'Thorsten', lang:'de-DE', desc:'Male, German, Deep',        model:'de_DE-thorsten-medium.onnx' }
 ];
 // 旧风格快照里保存过的复合音色名，兼容映射到真实模型 id。
 const FLOW_VOICE_ALIASES = {
@@ -63,12 +64,12 @@ const FLOW_VOICE_ALIASES = {
   'en_US-ljspeech-bright':'en_US-ljspeech-medium', 'en_US-ljspeech-calm':'en_US-ljspeech-medium'
 };
 const flowLanguageById = id => FLOW_LANGUAGES.find(item => item.id === id) || FLOW_LANGUAGES[0];
-const flowPersonalVoices = () => (videoSetup?.personalVoices || []).map(item => ({ id:'clone:'+item.id, name:item.name, lang:item.language, desc:'我的声音 · 参考录音克隆', personal:true }));
+const flowPersonalVoices = () => (videoSetup?.personalVoices || []).map(item => ({ id:'clone:'+item.id, name:item.name, lang:item.language, desc:'我的声音 · 可跨语言配音', personal:true }));
 const flowVoiceById = id => [...FLOW_VOICES,...flowPersonalVoices()].find(item => item.id === (FLOW_VOICE_ALIASES[id] || id)) || FLOW_VOICES[0];
-const flowVoicesFor = lang => [...FLOW_VOICES.filter(item => item.lang === lang),...flowPersonalVoices().filter(item => item.lang === lang)];
+const flowVoicesFor = lang => [...FLOW_VOICES.filter(item => item.lang === lang),...flowPersonalVoices()];
 const flowInstalledVoices = () => new Set([...(videoSetup?.voices || []).map(item => item.id),...(videoSetup?.voiceClone?.available ? flowPersonalVoices().map(item => item.id) : [])]);
 // flowVoicePlayingId 是试听状态的唯一真值源，UI 全部由 syncVoiceUI 反推，避免重绘后状态错位。
-let flowVoiceOpen = false, flowVoicePlayingId = null, flowVoiceUtterance = null;
+let flowVoiceOpen = false, flowVoicePlayingId = null;
 let flowVoiceRecording = null, flowVoiceDraftBlob = null, flowVoicePreviewAudio = null;
 
 // ---- 目标平台目录 ----
@@ -103,14 +104,21 @@ function applyPromptHints(text) {
     if (!flow.manualDuration) flow.duration = String(closest);
     hints.push(`时长约 ${closest} 秒`);
   }
-  if (/期权|金融|交易|投资/i.test(raw)) { flow.direction = '期权'; hints.push('内容方向：期权'); }
-  else if (/宠物|猫|狗/i.test(raw)) { flow.direction = 'AI宠物'; hints.push('内容方向：AI 宠物'); }
-  else if (/\bAI\b|人工智能|大模型/i.test(raw)) { flow.direction = 'AI'; hints.push('内容方向：AI'); }
+  if (flow.direction === 'auto' || !flow.fromCreatePage) {
+    const direction = /期权|金融|交易|投资/i.test(raw) ? '期权'
+      : /宠物|猫|狗/i.test(raw) ? 'AI宠物'
+      : /\bAI\b|人工智能|大模型/i.test(raw) ? 'AI' : '';
+    if (direction) {
+      flow.direction = direction;
+      hints.push(`内容方向：${direction === 'AI宠物' ? 'AI 宠物' : direction}`);
+    }
+  }
   flow.recognition = hints.length ? `已自动识别：${hints.join(' · ')}` : '';
 }
 
 function flowInit() {
   if (!styleStudioState) loadStyleStudio().then(() => flowRender()).catch(error => { flow.error = error.message; flowRender(); });
+  if (flow.fromCreatePage && flow.step === 1) return;
   if (!videoSetup && !flowSetupLoading) { flowSetupLoading = true; loadVideoSetup().then(setup => { videoSetup = setup; flowRender(); }).catch(() => {}).finally(() => { flowSetupLoading = false; }); }
   if (flow.styleId === null) { flow.styleId = data.settings?.orinStyles?.defaultId || 'preset:slideshow'; flow.ratio = flowStyles().find(style => style.id === flow.styleId)?.config?.ratio || '9:16'; }
   if (!flowStyles().some(style => style.id === flow.styleId) && flowStyles().length) flow.styleId = flowStyles()[0].id;
@@ -123,6 +131,24 @@ function flowStylePicker() {
     ${style.sample ? `<video muted playsinline preload="metadata" poster="${h(style.poster)}" src="${h(style.sample)}"></video>` : `<img src="${h(style.poster)}" alt="">`}
     <strong>${h(style.name)}</strong><small>${h(style.config?.ratio || '')} · v${h(style.version)}</small></button>`).join('')}</div>`;
 }
+function createStyleSample(style) {
+  return style.sample ? `<video class="create-style-media" controls playsinline preload="none" poster="${h(style.poster || '')}" src="${h(style.sample)}" aria-label="${h(style.name)}样片"></video>`
+    : '<div class="create-style-media create-style-no-sample">暂无样片</div>';
+}
+
+function flowCreateStyleStep() {
+  const styles = flowStyles();
+  return `<section class="flow-main flow-create-style"><h1>选择制作风格</h1>
+    ${flowStatus()}
+    ${styles.length ? `<div class="create-style-grid">${styles.map(style => `<article class="create-style-card">
+      ${createStyleSample(style)}
+      <div class="create-style-copy"><strong>${h(style.name)}</strong>
+        <button type="button" data-action="flowChooseCreateStyle" data-value="${h(style.id)}" aria-label="使用风格：${h(style.name)}">使用此风格</button>
+      </div></article>`).join('')}</div>` : `<p>${flow.error ? '风格加载失败，请返回重试。' : '正在加载制作风格…'}</p>`}
+    <div class="flow-foot">${button('返回创作描述','flowClose')}</div>
+  </section>`;
+}
+
 function flowIdea() {
   const style = flowStyle();
   const primaryFlowAction = flow.optimized
@@ -142,9 +168,9 @@ function flowPromptPanel() {
 function flowSettings() {
   const style = flowStyle();
   const accounts = scopedAccounts();
-  return `<div class="flow-main"><h1>制作设置</h1><p>风格已固定，下面只确认账号、内容和实际输出设置。</p>${flow.lockStyle ? flowPromptPanel() : ''}
+  return `<div class="flow-main"><h1>制作设置</h1><p>${flow.fromCreatePage ? '确认目标账号和输出设置。' : '风格已固定，下面只确认账号、内容和实际输出设置。'}</p>${flow.lockStyle && !flow.fromCreatePage ? flowPromptPanel() : ''}
     <div class="flow-fields"><label>目标运营账号<select id="flow-account" data-change="flowField">${flowOptions(accounts.map(a => [a.id,a.name+' · '+a.platform]),flow.accountId)}</select></label>
-    <label>内容方向<select id="flow-direction" data-change="flowField">${flowOptions([['auto','自动匹配'],['期权','期权'],['AI','AI'],['AI宠物','AI 宠物'],['平台热门','平台热门'],['娱乐搞笑','娱乐搞笑']],flow.direction)}</select></label>
+    ${flow.fromCreatePage ? '' : `<label>内容方向<select id="flow-direction" data-change="flowField">${flowOptions(flowDirections,flow.direction)}</select></label>`}
     <label>创作语言<select id="flow-language" data-change="flowLanguage">${flowOptions(FLOW_LANGUAGES.map(item => [item.id,item.label]),flow.language)}</select></label>
     <div class="flow-field flow-platform-field"><span>目标平台</span>${flowPlatformPicker()}</div>
     <label>画幅<select id="flow-ratio" data-change="flowField">${flowOptions([['9:16','9:16 竖屏'],['16:9','16:9 横屏']],flow.ratio)}</select></label>
@@ -152,13 +178,13 @@ function flowSettings() {
     <div class="flow-field flow-voice-field"><span>配音</span>${flowVoicePicker()}</div>
     <label>创作方式<select id="flow-cadence" data-change="flowField">${flowOptions([['once','单次视频'],['daily','持续创作 · 每日'],['weekly','持续创作 · 每周'],['custom','持续创作 · 自定义间隔']],flow.cadence)}</select></label></div>
     ${flow.cadence !== 'once' ? `<details class="flow-more" open><summary>系列任务设置</summary><div class="flow-fields"><label>自动选题来源<select disabled><option>现有共享素材表</option></select></label><label>首次制作时间（北京时间）<input id="flow-runAt" data-change="flowField" type="datetime-local" value="${h(flow.runAt || toDateInput(3600000))}"></label>${flow.cadence === 'custom' ? `<label>制作间隔（天）<input id="flow-repeatDays" data-change="flowField" type="number" min="2" max="90" value="${h(flow.repeatDays)}"></label>` : ''}<label>审核要求<input value="每条成片进入人工审核" readonly></label>${videoSetup?.connection?.[flow.accountId] ? `<label>审核后公开时间（北京时间）<input id="flow-publishClock" data-change="flowField" type="time" value="${h(flow.publishClock)}"></label><label><input id="flow-confirmPublish" data-change="flowField" type="checkbox"${flow.confirmPublish ? ' checked' : ''}> 授权审核后按所选时间公开</label>` : `<label>发布时间<input value="审核后在视频管理安排；当前账号未接入自动发布" readonly></label>`}</div><p>系列任务复用当前风格快照及制作参数。只有共享素材表有符合方向的新选题时才执行。</p></details>` : ''}
-    ${flowStatus()}<div class="flow-foot">${flow.lockStyle ? '' : button('返回创作需求','flowBack')}${button('确认制作设置','flowNext','','primary')}</div></div><aside class="flow-aside"><h2>选用风格</h2>${flow.lockStyle ? `<div class="flow-current-style"><img src="${h(style?.poster || '')}" alt=""><strong>${h(style?.name || '')}</strong><small>${h(style?.config?.module || '')} · ${h(style?.config?.ratio || '')} · v${h(style?.version || 1)}</small></div><p>风格已固定，制作引擎随风格执行；画幅可在左侧设置中自由切换。</p>` : `${flowStylePicker()}<p>风格中的画幅和制作引擎会写入任务快照。</p>`}</aside>`;
+    ${flowStatus()}<div class="flow-foot">${flow.fromCreatePage ? button('返回选风格','flowBack') : flow.lockStyle ? '' : button('返回创作需求','flowBack')}${button('确认制作设置','flowNext','','primary')}</div></div><aside class="flow-aside"><h2>选用风格</h2>${flow.lockStyle ? `<div class="flow-current-style"><img src="${h(style?.poster || '')}" alt=""><strong>${h(style?.name || '')}</strong><small>${h(style?.config?.module || '')} · ${h(style?.config?.ratio || '')} · v${h(style?.version || 1)}</small></div><p>风格已固定，制作引擎随风格执行；画幅可在左侧设置中自由切换。</p>` : `${flowStylePicker()}<p>风格中的画幅和制作引擎会写入任务快照。</p>`}</aside>`;
 }
 function flowConfirm() {
   const style = flowStyle();
   const series = flow.cadence !== 'once';
-  return `<div class="flow-main"><h1>确认并生成</h1><p>核对内容和输出设置。生成的视频会先进入人工审核。</p>
-    <div class="flow-summary"><div><span>内容</span><strong>${h(flow.text.slice(0,180))}</strong></div><div><span>风格</span><strong>${h(style?.name || '')} · v${h(style?.version || 1)} · ${h(style?.config?.module || '')}</strong></div><div><span>账号与平台</span><strong>${h(flowAccount()?.name || '')} · ${h(flowAccount()?.platform || '')}</strong></div><div><span>输出</span><strong>${h(flowLanguageById(flow.language).label)} · ${h(flow.ratio)} · 约 ${h(flow.duration)} 秒 · ${h(flowVoiceById(flow.voice).name)}</strong></div><div><span>方式</span><strong>${series ? '持续创作系列 · '+h(flow.cadence) : '单次视频'}</strong></div></div>
+  return `<div class="flow-main"><h1>确认并生成</h1><p>${flow.fromCreatePage ? '生成的视频会先进入人工审核。' : '核对内容和输出设置。生成的视频会先进入人工审核。'}</p>
+    <div class="flow-summary">${flow.fromCreatePage ? '' : `<div><span>内容</span><strong>${h(flow.text.slice(0,180))}</strong></div>`}<div><span>风格</span><strong>${h(style?.name || '')} · v${h(style?.version || 1)} · ${h(style?.config?.module || '')}</strong></div><div><span>账号与平台</span><strong>${h(flowAccount()?.name || '')} · ${h(flowAccount()?.platform || '')}</strong></div><div><span>输出</span><strong>${h(flowLanguageById(flow.language).label)} · ${h(flow.ratio)} · 约 ${h(flow.duration)} 秒 · ${h(flowVoiceById(flow.voice).name)}</strong></div><div><span>方式</span><strong>${series ? '持续创作系列 · '+h(flow.cadence) : '单次视频'}</strong></div></div>
     ${series ? `<p>系列从共享素材表自动选题，每条成片进入人工审核。当前需求将保存为系列方向。</p>` : `<label class="flow-field">片名<input id="flow-title" data-change="flowField" maxlength="130" value="${h(flow.title)}"></label><label class="flow-field">${h(flowLanguageById(flow.language).native)}旁白（可修改）<textarea id="flow-narration" data-change="flowField" rows="9" maxlength="12000">${h(flow.narration)}</textarea></label>`}
     ${flowStatus()}<div class="flow-foot">${button('返回制作设置','flowBack')}${button(flow.busy ? '处理中…' : series ? '保存系列任务' : '开始生成','flowSubmit','','primary')}</div></div><aside class="flow-aside"><h2>输出预览</h2>${style?.sample ? `<video controls playsinline preload="metadata" poster="${h(style.poster)}" src="${h(style.sample)}"></video>` : ''}<p>这是所选风格的真实样片。新视频完成后将在此页面播放。</p></aside>`;
 }
@@ -176,18 +202,41 @@ function flowRender() {
   flowInit();
   const lockedSteps = ['制作设置','确认并生成'];
   const openSteps = ['创作需求','制作设置','确认并生成'];
-  const steps = flow.lockStyle ? lockedSteps : openSteps;
-  const activeIndex = flow.lockStyle ? flow.step - 2 : flow.step - 1;
-  dialog.innerHTML = `<div class="flow-modal-head"><strong>视频生成</strong>${button('关闭','flowClose')}</div><section class="flow-page"><nav class="flow-steps" aria-label="视频创建阶段">${steps.map((label,index) => `<span class="${activeIndex === index ? 'active' : activeIndex > index ? 'done' : ''}">${index+1}　${label}</span>`).join('')}</nav><div class="flow-layout">${flow.step === 1 ? flowIdea() : flow.step === 2 ? flowSettings() : flow.step === 3 ? flowConfirm() : flowResult()}</div></section>`;
+  const choosingStyle = flow.fromCreatePage && flow.step === 1;
+  const steps = flow.fromCreatePage ? ['选择风格', ...lockedSteps] : flow.lockStyle ? lockedSteps : openSteps;
+  const activeIndex = flow.lockStyle && !flow.fromCreatePage ? flow.step - 2 : flow.step - 1;
+  dialog.innerHTML = `<div class="flow-modal-head"><strong>视频生成</strong>${button('关闭','flowClose')}</div><section class="flow-page"><nav class="flow-steps" aria-label="视频创建阶段">${steps.map((label,index) => `<span class="${activeIndex === index ? 'active' : activeIndex > index ? 'done' : ''}">${index+1}　${label}</span>`).join('')}</nav><div class="flow-layout${choosingStyle ? ' flow-layout-single' : ''}">${choosingStyle ? flowCreateStyleStep() : flow.step === 1 ? flowIdea() : flow.step === 2 ? flowSettings() : flow.step === 3 ? flowConfirm() : flowResult()}</div></section>`;
   syncVoiceUI();
   syncPlatformUI();
 }
-function useVideoStyle(id) {
+function openCreateStylePicker() {
+  flow.fromCreatePage = true;
+  flow.lockStyle = true;
+  flow.step = 1;
+  flow.styleId = null;
+  flow.recognition = '';
+  const dialog = $('video-create-dialog');
+  if (!dialog.open) dialog.showModal();
+  flowRender();
+}
+
+actions.flowChooseCreateStyle = id => {
+  if (!flow.fromCreatePage || flow.step !== 1) return;
+  if (flow.styleId !== id && !flow.narrationEdited) {
+    flow.title = '';
+    flow.narration = '';
+  }
+  useVideoStyle(id, { fromCreatePage: true });
+};
+
+function useVideoStyle(id, { fromCreatePage = false } = {}) {
   const style = flowStyles().find(item => item.id === id);
   if (!style) throw new Error('风格尚未加载');
   flow.styleId = id; flow.lockStyle = true; flow.ratio = style.config.ratio; flow.step = 2; flow.error = '';
   flow.jobId = ''; flow.scheduleId = ''; flow.progress = null;
   flow.manualRatio = false; flow.manualDuration = false;
+  flow.fromCreatePage = fromCreatePage;
+  if (fromCreatePage) applyPromptHints(flow.text);
   if (style.accountId) flow.accountId = String(style.accountId);
   if (style.config.voice) {
     flow.voice = FLOW_VOICE_ALIASES[style.config.voice] || style.config.voice;
@@ -198,6 +247,7 @@ function useVideoStyle(id) {
   flowRender();
 }
 actions.flowClose = () => { flowCapture(); $('video-create-dialog').close(); };
+$('video-create-dialog')?.addEventListener?.('close', () => flowVoiceStop());
 actions.flowStyle = id => { if (flow.lockStyle) return; const style = flowStyles().find(item => item.id === id); if (!style) return; flow.styleId = id; flow.ratio = style.config.ratio; flow.error = ''; flowRender(); };
 actions.flowSource = value => { flow.text = $('flow-input')?.value || flow.text; flow.source = value; flow.optimized = null; flow.useOptimized = false; flowRender(); };
 actions.flowMaterial = value => {
@@ -293,7 +343,7 @@ actions.flowSubmit = async () => {
 actions.flowRetry = async () => { if (!flow.jobId) return; try { await videoRequest('job/'+flow.jobId,{action:'retry'}); flow.error = ''; } catch(error) { flow.error = error.message; } flowRender(); };
 actions.flowReview = () => { const job = localVideoJobs().find(item => item.id === flow.jobId); const row = data.reviewQueue.find(item => item.localJobId === job?.id); $('video-create-dialog').close(); navigate('automation'); if (row) selectVideoLane('review','video:'+row.id); };
 actions.flowManage = () => { $('video-create-dialog').close(); navigate('automation'); };
-actions.flowAgain = () => { flow.step = flow.lockStyle ? 2 : 1; flow.text = ''; flow.original = ''; flow.optimized = null; flow.useOptimized = false; flow.title = ''; flow.narration = ''; flow.narrationEdited = false; flow.manualRatio = false; flow.manualDuration = false; flow.jobId = ''; flow.scheduleId = ''; flow.error = ''; flow.recognition = ''; flowRender(); };
+actions.flowAgain = () => { flow.fromCreatePage = false; flow.step = flow.lockStyle ? 2 : 1; flow.text = ''; flow.original = ''; flow.optimized = null; flow.useOptimized = false; flow.title = ''; flow.narration = ''; flow.narrationEdited = false; flow.manualRatio = false; flow.manualDuration = false; flow.jobId = ''; flow.scheduleId = ''; flow.error = ''; flow.recognition = ''; flowRender(); };
 document.addEventListener('input',event => { if (event.target.id === 'flow-input') { if (flow.text !== event.target.value && flow.source !== 'manuscript') { flow.title = ''; flow.narration = ''; flow.narrationEdited = false; } flow.text = event.target.value; } if (event.target.id === 'flow-title') flow.title = event.target.value; if (event.target.id === 'flow-narration') { flow.narration = event.target.value; flow.narrationEdited = true; } });
 setInterval(async () => { if (!$('video-create-dialog')?.open || flow.step !== 4 || !flow.jobId || document.hidden) return;
   const before = localVideoJobs().find(job => job.id === flow.jobId)?.state;
@@ -385,7 +435,7 @@ function flowVoicePicker() {
         ${voice.personal ? `<button type="button" class="flow-voice-delete" data-action="flowCloneDelete" data-value="${h(voice.id.slice(6))}" aria-label="删除 ${h(voice.name)}">删除</button>` : ''}
       </div>`;
       }).join('')}
-      <p class="flow-voice-hint">固定声线试听由浏览器提供；个人声音试听调用真实克隆引擎。${videoSetup?.voiceClone?.available ? '' : '个人声音须在 Mac 安装 MLX-Audio 后才能试听和生成。'}</p>
+      <p class="flow-voice-hint">试听使用成片配音所用的同一音色模型。${videoSetup?.voiceClone?.available ? '' : '个人声音须在 Mac 安装 MLX-Audio 后才能试听和生成。'}</p>
     </div>
     <details class="flow-personal-voice"><summary>＋ 添加我的声音</summary><div class="flow-personal-voice-form">
       <label>声音名称<input id="flow-clone-name" maxlength="40" placeholder="例如：我的英文旁白"></label>
@@ -431,56 +481,49 @@ function syncVoiceUI() {
 }
 function flowVoiceStop(sync = true) {
   flowVoicePlayingId = null;
-  if (flowVoicePreviewAudio) { flowVoicePreviewAudio.pause(); flowVoicePreviewAudio = null; }
-  try { if (typeof speechSynthesis !== 'undefined') speechSynthesis.cancel(); } catch (err) {}
-  if (flowVoiceUtterance) {
-    flowVoiceUtterance.onend = null; flowVoiceUtterance.onerror = null; flowVoiceUtterance = null;
+  const audio = flowVoicePreviewAudio;
+  flowVoicePreviewAudio = null;
+  if (audio) {
+    audio.onended = null;
+    audio.onerror = null;
+    audio.pause();
+    audio.removeAttribute('src');
+    audio.load();
   }
   if (sync) syncVoiceUI();
 }
 function flowVoicePlay(id) {
   const voice = flowVoiceById(id);
-  const lang = flowLanguageById(voice.lang);
   flowVoiceStop(false);
-  if (voice.personal) {
-    if (!videoSetup?.voiceClone?.available) { flow.error = '个人声音克隆引擎尚未就绪'; flowRender(); return; }
-    const audio = new Audio('/api/video/voices/' + encodeURIComponent(id.slice(6)) + '/preview');
-    flowVoicePreviewAudio = audio; flowVoicePlayingId = id;
-    audio.onended = () => flowVoiceStop();
-    audio.onerror = () => { flowVoiceStop(); flow.error = '克隆试听生成失败，请检查模型和参考录音'; flowRender(); };
-    audio.play().catch(() => { flowVoiceStop(); flow.error = '无法播放个人声音试听'; flowRender(); });
-    syncVoiceUI(); return;
+  if (!flowInstalledVoices().has(id)) {
+    flow.error = voice.personal ? '个人声音克隆引擎尚未就绪' : '此音色的配音模型尚未安装';
+    flowRender();
+    return;
   }
-  if (typeof speechSynthesis === 'undefined' || typeof SpeechSynthesisUtterance === 'undefined') { syncVoiceUI(); return; }
-  try {
-    speechSynthesis.getVoices(); // 预热语音列表（Chrome 首次为异步加载）
-    const utterance = new SpeechSynthesisUtterance(lang.sample);
-    utterance.lang = lang.id;
-    utterance.pitch = voice.pitch;
-    utterance.rate = voice.rate;
-    const available = speechSynthesis.getVoices() || [];
-    const norm = item => String(item.lang || '').replace('_', '-').toLowerCase();
-    const prefix = lang.id.slice(0, 2).toLowerCase();
-    const pool = available.filter(item => norm(item).startsWith(prefix));
-    const fallback = available.filter(item => norm(item).startsWith('en'));
-    const choices = pool.length ? pool : (fallback.length ? fallback : available);
-    if (choices.length) utterance.voice = choices[FLOW_VOICES.indexOf(voice) % choices.length];
-    utterance.onend = utterance.onerror = () => {
-      if (flowVoicePlayingId === id) { flowVoicePlayingId = null; flowVoiceUtterance = null; syncVoiceUI(); }
-    };
-    flowVoicePlayingId = id;
-    flowVoiceUtterance = utterance;
-    speechSynthesis.speak(utterance);
-  } catch (err) {
-    flowVoicePlayingId = null; flowVoiceUtterance = null;
-  }
+  const url = voice.personal
+    ? '/api/video/voices/' + encodeURIComponent(id.slice(6)) + '/preview?language=' + encodeURIComponent(flow.language)
+    : '/api/video/voice-preview/' + encodeURIComponent(id);
+  const audio = new Audio(url);
+  flowVoicePreviewAudio = audio;
+  flowVoicePlayingId = id;
+  const failed = () => {
+    if (flowVoicePreviewAudio !== audio) return;
+    flowVoiceStop(false);
+    flow.error = voice.personal ? '克隆试听生成失败，请检查模型和参考录音' : '配音模型试听失败，请检查本机声音模型';
+    flowRender();
+  };
+  audio.onended = () => { if (flowVoicePreviewAudio === audio) flowVoiceStop(); };
+  audio.onerror = failed;
   syncVoiceUI();
+  audio.play().catch(failed);
 }
-// 切换创作语言：音色列表只显示该语言，并自动选中该语言的默认音色。
+// 切换创作语言时保留个人声音；内置音色仍按语言切换。
 actions.flowLanguage = value => {
   flow.language = value;
-  const first = flowVoicesFor(value)[0];
-  if (first) flow.voice = first.id;
+  if (!flow.voice.startsWith('clone:')) {
+    const first = flowVoicesFor(value)[0];
+    if (first) flow.voice = first.id;
+  }
   flowVoiceOpen = false;
   flowVoiceStop(false);
   flowRender();

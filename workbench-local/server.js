@@ -9,6 +9,7 @@ const { createHash, randomUUID } = require('node:crypto');
 const { createVideoAutomation } = require('./video-automation');
 const { createStyleStudio } = require('./style-studio');
 const { refreshMaterials, startMaterialsRefresh } = require('./sheet-materials');
+const { youtubeMaterialMetrics } = require('./material-metrics');
 const { openTeam, collections } = require('./team-workspaces');
 const { createPlatformSync, newAccount, resolveTikTokAccount } = require('./platform-accounts');
 const { createYoutubeConnections, connectionCallback } = require('./youtube');
@@ -82,7 +83,7 @@ function reply(res, status, body, contentType = 'text/plain', headers = {}) {
     'X-Content-Type-Options': 'nosniff', 'Cross-Origin-Resource-Policy': 'same-origin',
     ...(teamRoot ? {
       'Referrer-Policy': 'no-referrer',
-      'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://i.ytimg.com https://img.youtube.com https://yt3.googleusercontent.com; media-src 'self' blob: https:; frame-src https://www.youtube.com https://www.youtube-nocookie.com https://www.tiktok.com; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+      'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://i.ytimg.com https://img.youtube.com https://yt3.googleusercontent.com https://*.googleusercontent.com https://yt3.ggpht.com; media-src 'self' blob: https:; frame-src https://www.youtube.com https://www.youtube-nocookie.com https://www.tiktok.com; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
     } : {}), ...headers
   });
   res.end(body);
@@ -172,8 +173,15 @@ async function handle(req, res) {
     try {
       const identity = await googleLogin.finish(req, new URL(req.url, origin).searchParams);
       const result = await team.googleLogin(req, identity);
-      return reply(res, 303, '', 'text/plain', { Location: '/#home', 'Set-Cookie': [clear, result.cookie] });
+      return reply(res, 303, '', 'text/plain', { Location: '/', 'Set-Cookie': [clear, result.cookie] });
     } catch (error) {
+      console.error('ORIN Google 登录回调失败：', JSON.stringify({
+        status: Number(error.status) || 500,
+        message: String(error.message || '').slice(0, 120),
+        oauthStatus: error.oauthStatus || null,
+        oauthCode: error.oauthCode || null,
+        causeCode: error.cause?.code || null
+      }));
       const code = error.status === 403 ? 'account' : 'failed';
       return reply(res, 303, '', 'text/plain', { Location: '/?google=' + code + '#home', 'Set-Cookie': clear });
     }
@@ -235,7 +243,7 @@ async function handle(req, res) {
   }
   const voicePreview = /^\/api\/video\/voices\/([0-9a-f-]{36})\/preview$/.exec(route);
   if (voicePreview && req.method === 'GET') {
-    const file = await workspace.voices.preview(voicePreview[1]);
+    const file = await workspace.voices.preview(voicePreview[1], new URLSearchParams(query).get('language'));
     return reply(res, 200, await fs.readFile(file), 'audio/wav');
   }
   const voiceDelete = /^\/api\/video\/voices\/([0-9a-f-]{36})$/.exec(route);
@@ -447,6 +455,13 @@ async function handle(req, res) {
       return suggestion;
     });
     return json(res, 200, result);
+  }
+  if (req.method === 'GET' && route === '/api/video/materials/metrics') {
+    if (req.headers['sec-fetch-site'] === 'cross-site') return reply(res, 403, '请通过本地工作台读取素材');
+    const params = new URLSearchParams(query);
+    const ids = (params.get('ids') || '').split(',');
+    if (ids.length > 25 || !ids.every(id => /^[\w-]{11}$/.test(id))) return reply(res, 400, '视频 ID 无效');
+    return json(res, 200, await youtubeMaterialMetrics(ids, params.get('refresh') === '1'));
   }
   if (req.method === 'GET' && route === '/api/video/materials') {
     if (req.headers['sec-fetch-site'] === 'cross-site') return reply(res, 403, '请通过本地工作台读取素材');

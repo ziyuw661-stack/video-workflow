@@ -48,6 +48,7 @@ function applyYoutubeBackfill(data, accountId, channelId, sample, collectedAt, d
       const row = data.externalVideos.find(row => row.account_id === accountId && row.platformVideoId === item.id);
       const values = { account_id: accountId, platform: 'YouTube', platformVideoId: item.id,
         title: item.title, publishedAt: item.publishedAt, url: item.url, officialMetrics: metrics };
+      if (typeof item.description === 'string') values.description = item.description;
       if (row) Object.assign(row, values);
       else data.externalVideos.push({ id: data.seq++, ...values });
       unmatched++;

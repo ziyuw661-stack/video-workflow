@@ -13,7 +13,7 @@ const editorDefinitions = {
     field('tier', '账号分级', 'select', { choices: tierNames }), number('followers', '粉丝数'), number('week_posts', '本周发了几条'),
     field('monetization', '变现路径'), note
   ], () => ({ region: 'overseas', tier: '' })],
-  tasks: ['排期', [titleField, accountField, dateField, field('kind', '类型', 'select', { choices: taskKinds }), field('status', '状态', 'select', { choices: taskStatuses }), note],
+  tasks: ['任务', [titleField, accountField, dateField, field('start_time', '开始时间', 'time'), field('end_time', '结束时间', 'time'), field('kind', '类型', 'select', { choices: taskKinds }), field('status', '状态', 'select', { choices: taskStatuses }), note],
     () => ({ date: currentDate(), kind: 'publish', status: 'todo' })],
   materials: ['素材', [
     titleField, field('type', '类型', 'select', { choices: materialTypes }), field('platform', '平台'), field('direction', '内容方向'), field('url', '原始链接', 'url'),
@@ -108,6 +108,9 @@ function openEditor(key, id, initial = {}) {
         updated[spec.name] = ['number', 'account'].includes(spec.type) ? (value === '' ? null : Number(value)) : value;
       }
       if (key === 'accounts') updated.platform = knownPlatform(updated.platform);
+      if (key === 'tasks' && updated.end_time && (!updated.start_time || updated.end_time <= updated.start_time)) {
+        throw new Error('请填写开始时间，并让结束时间晚于开始时间。');
+      }
       if (key === 'materials' && updated.url && !safeUrl(updated.url)) throw new Error('请输入 http 或 https 链接。');
       await persist(next => {
         const rows = next[key];
@@ -212,6 +215,19 @@ const platformSyncMethods = { link: '仅保存主页', 'youtube-public': 'YouTub
   'youtube-official': 'YouTube 官方只读授权', 'tiktok-official': 'TikTok 官方只读授权', 'public-embed': '公开内容检查' };
 const isYouTubeAccount = row => ['youtube','yt'].includes(String(row?.platform || '').trim().toLowerCase());
 const isTikTokAccount = row => String(row?.platform || '').trim().toLowerCase() === 'tiktok';
+function channelAvatar(row, { authorizedOnly = false } = {}) {
+  const sync = data.settings?.platformSync?.[row.id];
+  const avatar = sync?.profile?.avatar;
+  const youtube = isYouTubeAccount(row) && (!authorizedOnly || sync?.method === 'youtube-official') &&
+    /^https:\/\/yt3\.(?:googleusercontent\.com|ggpht\.com)\//.test(avatar || '');
+  const tiktok = isTikTokAccount(row) && sync?.method === 'tiktok-official' &&
+    /^https:\/\/(?:[a-z0-9-]+\.)*tiktokcdn(?:-us|-eu|-sg)?\.com\//i.test(avatar || '');
+  if (!youtube && !tiktok) return platformBadge(row.platform, true);
+  return `<span class="channel-avatar"><img src="${h(avatar)}" alt="" referrerpolicy="no-referrer" loading="lazy">${platformBadge(row.platform, true)}</span>`;
+}
+document.addEventListener('error', event => {
+  if (event.target.matches?.('.channel-avatar > img')) event.target.remove();
+}, true);
 
 async function accountRequest(endpoint, command) {
   const response = await fetch(endpoint, command ? {
@@ -275,22 +291,19 @@ const followersLabel = (row, format = compact) => {
   return followers == null ? '待同步' : format(followers);
 };
 
-actions.addAccount = () => accountWizard('新增账号', `
-  <div class="account-add-options">
-    <button type="button" data-action="newYoutubeAccount" class="account-add-option account-add-main">
-      ${platformBadge('YouTube', true)}<span><strong>连接 YouTube</strong><small>通过 Google 授权，自动带入频道资料和可读取的粉丝数。</small></span>
-      <span aria-hidden="true">›</span>
-    </button>
-    <button type="button" data-action="newTikTokAccount" class="account-add-option">
-      ${platformBadge('TikTok', true)}<span><strong>连接 TikTok</strong><small>通过 TikTok 官方授权，读取账号及公开视频数据。</small></span>
-      <span aria-hidden="true">›</span>
-    </button>
-    <button type="button" data-action="accountFromLink" class="account-add-option">
-      <span class="account-add-symbol" aria-hidden="true">↗</span><span><strong>粘贴主页链接</strong><small>自动识别 YouTube、TikTok、Instagram 或 Facebook。</small></span>
-      <span aria-hidden="true">›</span>
-    </button>
+actions.addAccount = () => accountWizard('连接平台账号', `
+  <p class="sub">选择平台。官方授权会读取所选账号的真实资料；尚未接通授权的平台可以先保存主页。</p>
+  <div class="channel-picker">
+    <button type="button" data-action="newYoutubeAccount" class="channel-picker-card">
+      ${platformBadge('YouTube', true)}<strong>YouTube</strong><small>频道 · Google 官方授权</small></button>
+    <button type="button" data-action="newTikTokAccount" class="channel-picker-card">
+      ${platformBadge('TikTok', true)}<strong>TikTok</strong><small>账号 · TikTok 官方授权</small></button>
+    <button type="button" data-action="accountFromLink" class="channel-picker-card">
+      ${platformBadge('Instagram', true)}<strong>Instagram</strong><small>当前支持保存主页</small></button>
+    <button type="button" data-action="accountFromLink" class="channel-picker-card">
+      ${platformBadge('Facebook', true)}<strong>Facebook</strong><small>当前支持保存主页</small></button>
   </div>
-  <div class="row form-actions">${button('手动新增', 'manualAccount', '', 'text-button')}${button('取消', 'close')}</div>`, () => {});
+  <div class="row form-actions">${button('粘贴主页链接', 'accountFromLink')}${button('手动新增', 'manualAccount', '', 'text-button')}${button('取消', 'close')}</div>`, () => {});
 actions.manualAccount = () => {
   openEditor('accounts', null, { platform: 'YouTube' });
   const input = $('editor').querySelector('[name="platform"]');
@@ -343,7 +356,7 @@ actions.manageTikTok = async id => {
     (auth.browserAvailable ? button(auth.connected ? '重新授权' : '前往 TikTok 授权', 'connectTikTok', id, 'primary') : '') +
     (auth.connected ? button('立即同步', 'refreshTikTok', id) + button('解除授权', 'disconnectTikTok', id) : ''));
 };
-actions.refreshTikTok = async id => { await platformSyncRequest(id, { action: 'sync' }); await reloadAccountData(); actions.accountDetail(id); };
+actions.refreshTikTok = async id => { await platformSyncRequest(id, { action: 'sync' }); await actions.manageTikTok(id); };
 actions.disconnectTikTok = async id => {
   const record = account(id);
   if (!isTikTokAccount(record) || !confirm(`解除「${record.name}」的 TikTok 授权？本机令牌将删除。`)) return;
@@ -403,17 +416,47 @@ actions.accountFromLink = () => accountWizard('粘贴主页链接', `
 async function confirmNewYoutube(key) {
   const profile = await accountRequest(youtubeConfirmation, { action: 'preview', key });
   accountWizard('确认 YouTube 频道', `
-    <p class="row">${profile.avatar ? `<img src="${h(profile.avatar)}" width="36" height="36" alt="" referrerpolicy="no-referrer">` : ''}
-    <strong>${h(profile.name)}</strong> ${platformBadge('YouTube')}</p>
-    <p class="sub">${h(profile.id)} · 粉丝 ${profile.followers == null ? '平台未提供' : exactNumber(profile.followers)}</p>
-    <div class="row form-actions">${button('取消','cancelNewYoutube',key)}<button class="primary">确认并保存</button></div>`, async () => {
+    <div class="channel-confirm"><p class="channel-steps">1 选择平台 <span>›</span> 2 Google 授权 <span>›</span> <strong>3 确认频道</strong></p>
+      <p class="sub">请核对 Google 返回的频道。确认后，ORIN 才会把授权绑定到你自己的工作区。</p>
+      <div class="channel-confirm-card">${profile.avatar ? `<img src="${h(profile.avatar)}" alt="" referrerpolicy="no-referrer">` : platformBadge('YouTube', true)}
+        <span><strong>${h(profile.name)}</strong><small>YouTube 频道 · ${h(profile.id)}</small></span><span class="channel-confirm-check" aria-label="已选择">✓</span></div>
+      <p class="sub">官方订阅数：${profile.followers == null ? '平台未提供' : exactNumber(profile.followers)}</p></div>
+    <div class="row form-actions">${button('取消','cancelNewYoutube',key)}<button class="primary">确认连接</button></div>`, async () => {
     const { id } = await accountRequest(youtubeConfirmation, { action: 'save', key });
-    $('editor').close();
     await reloadAccountData();
     trackAccountOnboarding(id);
-    status('YouTube 已绑定，近期数据将在后台同步。');
+    channelGoalSetup(id);
   });
 }
+function channelConnectionDone(id) {
+  const row = account(id);
+  accountWizard('连接完成', `<div class="channel-connected"><div class="channel-connected-icon">✓</div>
+    ${row ? channelAvatar(row) : platformBadge('YouTube', true)}
+    <h3>${h(row?.name || 'YouTube 频道')} 已连接</h3>
+    <p>频道资料已保存，官方数据将在后台同步。你可以查看这个频道的排期和授权状态。</p></div>
+    <div class="row form-actions">${button('查看频道资料', 'connectedChannelDetail', id)}<button class="primary">查看频道排期</button></div>`, async () => {
+      $('editor').close(); calendarAccount = String(id); navigate('calendar');
+    });
+}
+actions.connectedChannelDetail = id => { $('editor').close(); navigate('accounts'); actions.accountDetail(id); };
+function channelGoalSetup(id) {
+  const current = Number(data.settings?.channelPostingGoals?.[id]) || 3;
+  accountWizard('设置发布目标', `<div class="channel-goal"><p class="channel-steps">频道已连接 <span>›</span> <strong>设置每周目标</strong></p>
+    <p class="sub">选择你希望每周为这个频道安排的视频数量。目标只用于规划，不会自动发布视频。</p>
+    <label class="channel-goal-choice"><input type="radio" name="goal" value="1" ${current === 1 ? 'checked' : ''}>每周 1 条 · 稳定更新</label>
+    <label class="channel-goal-choice"><input type="radio" name="goal" value="3" ${current === 3 ? 'checked' : ''}>每周 3 条 · 建立节奏</label>
+    <label class="channel-goal-choice"><input type="radio" name="goal" value="5" ${current === 5 ? 'checked' : ''}>每周 5 条 · 高频更新</label>
+    <label class="channel-goal-choice"><input type="radio" name="goal" value="custom" ${![1,3,5].includes(current) ? 'checked' : ''}>自定义 <input type="number" name="customGoal" min="1" max="21" value="${current}" aria-label="自定义每周条数"></label></div>
+    <div class="row form-actions">${button('稍后设置', 'skipChannelGoal', id)}<button class="primary">保存目标</button></div>`, async form => {
+      const selected = form.elements.goal.value;
+      const goal = selected === 'custom' ? Number(form.elements.customGoal.value) : Number(selected);
+      if (!Number.isInteger(goal) || goal < 1 || goal > 21) throw new Error('每周目标须为 1–21 条');
+      await persist(next => { (next.settings.channelPostingGoals ||= {})[id] = goal; });
+      channelConnectionDone(id);
+    });
+}
+actions.skipChannelGoal = id => channelConnectionDone(Number(id));
+actions.channelGoalSetup = id => channelGoalSetup(Number(id));
 actions.cancelNewYoutube = async key => {
   await accountRequest(youtubeConfirmation, { action: 'cancel', key });
   $('editor').close();
@@ -500,10 +543,10 @@ actions.connectAnalytics = async id => {
   if (locationUrl.origin !== 'https://accounts.google.com') throw new Error('Google 授权地址无效');
   location.assign(locationUrl.href);
 };
-actions.refreshAnalytics = async id => { await platformSyncRequest(id, { action: 'analytics-sync' }); actions.accountDetail(id); };
-actions.backfillAnalytics = async id => { await platformSyncRequest(id, { action: 'analytics-backfill' }); actions.accountDetail(id); };
-actions.refreshReach = async id => { await platformSyncRequest(id, { action: 'reach-sync' }); actions.accountDetail(id); };
-actions.backfillReach = async id => { await platformSyncRequest(id, { action: 'reach-backfill' }); actions.accountDetail(id); };
+actions.refreshAnalytics = async id => { await platformSyncRequest(id, { action: 'analytics-sync' }); await reloadAccountData(); actions.accountDetail(id); };
+actions.backfillAnalytics = async id => { await platformSyncRequest(id, { action: 'analytics-backfill' }); await reloadAccountData(); actions.accountDetail(id); };
+actions.refreshReach = async id => { await platformSyncRequest(id, { action: 'reach-sync' }); await reloadAccountData(); actions.accountDetail(id); };
+actions.backfillReach = async id => { await platformSyncRequest(id, { action: 'reach-backfill' }); await reloadAccountData(); actions.accountDetail(id); };
 function platformSyncStatus(row) {
   if (row.status === 'link-only') return '已保存主页';
   if (row.status === 'authorization-required') return '授权已失效，需重新连接';
@@ -604,7 +647,13 @@ actions.platformSync = id => {
     const controls = [...form.querySelectorAll('button')];
     controls.forEach(control => { control.disabled = true; });
     error.hidden = true;
-    try { await platformSyncRequest(id,command); actions.accountDetail(id); }
+    try {
+      await platformSyncRequest(id,command);
+      if (command.action === 'sync') {
+        if (dialog.open) dialog.close();
+        status('频道数据已刷新。');
+      } else actions.accountDetail(id);
+    }
     catch (problem) { error.textContent = problem.message; error.hidden = false; }
     finally { controls.forEach(control => { control.disabled = false; }); }
   }
@@ -730,8 +779,9 @@ renderers.accounts = () => {
     const collapsed = collapsedAccounts.has(key);
     const shell = `<button type="button" class="group-toggle" data-action="toggleAccountGroup" data-value="${key}" aria-expanded="${!collapsed}">${label}账号 · ${rows.length} ${collapsed ? '▸' : '▾'}</button>`;
     return `<section class="account-group" data-region="${key}">${shell}${collapsed ? '' : '<div class="card-grid account-grid">' + rows.map(row =>
-      `<article class="account-card" aria-label="${h(row.name)}" style="${platformStyle(row.platform)}"><header class="account-card-head">${platformBadge(row.platform, true)}<div><h2>${h(row.name)}</h2><div class="row">${h(row.platform)}${badge(tierNames[row.tier])}</div></div></header>
+      `<article class="account-card" aria-label="${h(row.name)}" style="${platformStyle(row.platform)}"><header class="account-card-head">${channelAvatar(row)}<div><h2>${h(row.name)}</h2><div class="row">${h(row.platform)}${badge(tierNames[row.tier])}</div></div></header>
       <dl class="account-numbers"><div><dt>粉丝数${accountFollowers(row).source ? '<small>' + h(accountFollowers(row).source) + '</small>' : ''}</dt><dd>${followersLabel(row)}</dd></div></dl>
+      ${isYouTubeAccount(row) && data.settings?.platformSync?.[row.id]?.method === 'youtube-official' ? `<p class="channel-posting-goal">${data.settings?.channelPostingGoals?.[row.id] ? `每周发布目标 · ${data.settings.channelPostingGoals[row.id]} 条` : '尚未设置每周目标'} ${button('调整', 'channelGoalSetup', row.id, 'text-button')}</p>` : ''}
       ${row.monetization || row.note ? `<div class="account-note">${row.monetization ? '<p>' + h(row.monetization) + '</p>' : ''}${row.note ? '<p class="muted">' + h(row.note) + '</p>' : ''}</div>` : ''}
       <footer class="account-card-actions">${button('查看详情', 'accountDetail', row.id)}${isYouTubeAccount(row) ? button('管理 YouTube', 'manageYoutube', row.id) : isTikTokAccount(row) ? button('管理 TikTok', 'manageTikTok', row.id) : ['instagram','facebook'].includes(row.platform.toLowerCase()) ? button('关联主页', 'platformSync', row.id) : ''}${button('删除账号', 'confirmAccountRemoval', row.id, 'record-delete')}</footer></article>`).join('') + '</div>'}</section>`;
   }).join('');
@@ -745,40 +795,96 @@ renderers.accounts = () => {
 let calendarOffset = 0;
 let calendarMode = 'week';
 let calendarAccount = '';
+let calendarTaskStatus = 'all';
 actions.calendarOffset = value => { calendarOffset = value === 'reset' ? 0 : calendarOffset + Number(value); render(); };
 actions.calendarMode = value => { calendarMode = value; calendarOffset = 0; render(); };
 actions.calendarAccount = value => { calendarAccount = value; render(); };
+actions.calendarTaskStatus = value => { calendarTaskStatus = value; render(); };
 actions.dateTask = date => openEditor('tasks', 0, { date, account_id: calendarAccount ? Number(calendarAccount) : null });
 function monday(date) {
   return dayShift(date, -((new Date(date + 'T12:00:00Z').getUTCDay() + 6) % 7));
 }
+const calendarIcons = {
+  date: 'M7 3v4M17 3v4M4 10h16M4 5h16v16H4z',
+  total: 'M9 4V2h6v2M8 4H5v17h14V4h-3M8 4h8v4H8zM8 12h8m-8 4h5',
+  pending: 'M12 2v3m0 14v3M2 12h3m14 0h3m-3 7-2-2M7 7 5 5m14 0-2 2M7 17l-2 2M12 9v4l2 1',
+  done: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-13 0 3 3 5-6',
+  clock: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-9-5v5l4 2',
+  publish: 'M12 15V3m-4 4 4-4 4 4M4 13v7h16v-7',
+  produce: 'M5 4h14v16H5zM9 8h6m-6 4h6m-6 4h4',
+  review: 'm15 5 4 4M4 20l4.5-1 12-12a2.8 2.8 0 0 0-4-4l-12 12L4 20Z',
+  other: 'M5 9h3v11H5zM11 5h3v15h-3zM17 2h3v18h-3z'
+};
+
+function calendarTask(row) {
+  const platform = account(row.account_id)?.platform;
+  const icon = row.status === 'done' ? lineIcon(calendarIcons.done)
+    : platform ? platformIcon(platform) : lineIcon(calendarIcons[row.kind] || calendarIcons.other);
+  const time = row.start_time && [row.start_time, row.end_time].filter(Boolean).join(' – ');
+  const tone = { done: 'green', in_progress: 'blue', todo: 'amber' }[row.status] || 'neutral';
+  return `<button type="button" class="calendar-event" data-action="edit" data-value="tasks:${row.id}" aria-label="${h('编辑排期：' + row.title)}">
+    <span class="calendar-task-title">${icon}<strong>${h(row.title)}</strong></span>
+    ${time ? `<span class="calendar-task-time">${lineIcon(calendarIcons.clock)}${h(time)}</span>` : ''}
+    <span class="tag state-tag" data-tone="${tone}">${h(taskStatuses[row.status] || '未设置')}</span>
+  </button>`;
+}
+
 renderers.calendar = () => {
   const today = currentDate();
+  const week = calendarMode === 'week';
   const firstMonth = new Date(today.slice(0, 8) + '01T12:00:00Z');
   firstMonth.setUTCMonth(firstMonth.getUTCMonth() + calendarOffset);
   const month = firstMonth.toISOString().slice(0, 10);
-  const start = calendarMode === 'week' ? dayShift(monday(today), calendarOffset * 7) : monday(month);
-  const first = calendarMode === 'week' ? start : month;
-  const totalDays = calendarMode === 'week' ? 7 : Math.ceil((new Date(Date.UTC(firstMonth.getUTCFullYear(), firstMonth.getUTCMonth() + 1, 0)).getUTCDate() + (new Date(month + 'T12:00:00Z').getUTCDay() + 6) % 7) / 7) * 7;
+  const start = week ? dayShift(monday(today), calendarOffset * 7) : monday(month);
+  const first = week ? start : month;
+  const totalDays = week ? 7 : Math.ceil((new Date(Date.UTC(firstMonth.getUTCFullYear(), firstMonth.getUTCMonth() + 1, 0)).getUTCDate() + (new Date(month + 'T12:00:00Z').getUTCDay() + 6) % 7) / 7) * 7;
   const rows = data.tasks.filter(row => inScope(row) && (!calendarAccount || String(row.account_id) === calendarAccount));
+  const weekEnd = week ? dayShift(first, 6) : '';
+  const period = rows.filter(row => week ? row.date >= first && row.date <= weekEnd : row.date?.startsWith(month.slice(0, 7)));
+  const open = period.filter(row => row.status !== 'done');
+  const soon = dayShift(today, 3);
+  const title = week ? shortDate(first) + ' – ' + shortDate(weekEnd) : first.slice(0, 4) + '年' + Number(first.slice(5, 7)) + '月';
+  const unit = week ? '周' : '月';
+  const stats = [
+    [(calendarOffset === 0 ? '本' + unit : '') + '任务数', period.length, 'total', 'blue'],
+    ['待完成', open.length, 'pending', 'blue'],
+    ['已完成', period.length - open.length, 'done', 'green'],
+    ['即将截止', open.filter(row => row.date >= today && row.date <= soon).length, 'clock', 'amber']
+  ];
   const cells = Array.from({ length: totalDays }, (_, index) => {
     const date = dayShift(start, index);
     const day = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'][index % 7];
-    const records = rows.filter(row => row.date === date);
-    return `<section class="calendar-day${date === today ? ' current' : ''}${index % 7 >= 5 ? ' weekend' : ''}">
+    const dayRows = rows.filter(row => row.date === date);
+    const done = dayRows.filter(row => row.status === 'done').length;
+    const records = dayRows.filter(row => calendarTaskStatus === 'all' || row.status === calendarTaskStatus)
+      .sort((a, b) => (a.start_time || '99:99').localeCompare(b.start_time || '99:99'));
+    return `<section class="calendar-day${date === today ? ' current' : ''}${index % 7 >= 5 ? ' weekend' : ''}${!week && !date.startsWith(month.slice(0, 7)) ? ' outside-period' : ''}" aria-label="${h(shortDate(date) + ' ' + day)}">
       <div class="calendar-cell-head"><div><b>${shortDate(date)}</b><small>${day}</small></div>${date === today ? '<span class="calendar-today">今天</span>' : ''}</div>
-      <button class="calendar-add" type="button" data-action="dateTask" data-value="${date}" aria-label="在${shortDate(date)} ${day}新增排期">＋ 新增排期</button>
-      ${records.map(row => { const platform = account(row.account_id)?.platform; return `<button type="button" class="calendar-event" style="${platformStyle(platform)}" data-action="edit" data-value="tasks:${row.id}" aria-label="${h('编辑排期：' + row.title)}"><span class="row">${platform ? platformBadge(platform, true) : ''}${statusBadge(row.status, taskStatuses)}</span><strong>${h(row.title)}</strong></button>`; }).join('')}</section>`;
+      <p class="calendar-day-count">${calendarTaskStatus === 'all' ? `${dayRows.length} 个任务${done ? ` · ${done} 已完成` : ''}` : `${records.length} 个任务`}</p>
+      <div class="calendar-day-tasks">${records.map(calendarTask).join('')}</div>
+      <button class="calendar-add" type="button" data-action="dateTask" data-value="${date}" aria-label="${h('在' + shortDate(date) + ' ' + day + '新建任务')}">＋ 新建任务</button>
+    </section>`;
   }).join('');
-  const title = calendarMode === 'week' ? shortDate(first) + ' – ' + shortDate(dayShift(first, 6)) : first.slice(0, 4) + '年' + Number(first.slice(5, 7)) + '月';
-  const unit = calendarMode === 'week' ? '周' : '月';
-  return heading(title, '日历', button('＋ 新增排期', 'dateTask', today, 'primary')) +
-    `<div class="row calendar-toolbar">${button('上一' + unit, 'calendarOffset', -1)}${button('回到本' + unit, 'calendarOffset', 'reset')}${button('下一' + unit, 'calendarOffset', 1)}${chip('周', 'calendarMode', 'week', calendarMode === 'week')}${chip('月', 'calendarMode', 'month', calendarMode === 'month')}${select('账号', 'calendarAccount', accountChoices(), calendarAccount)}</div><div class="calendar" data-mode="${calendarMode}">${cells}</div>`;
+  return `<header class="calendar-overview">
+    <div class="calendar-overview-title"><span class="calendar-overview-icon">${lineIcon(calendarIcons.date)}</span><div><h1>${h(title)}</h1><p class="sub">任务安排与进度</p></div></div>
+    <dl class="calendar-overview-stats">${stats.map(([label, value, icon, tone]) => `<div class="calendar-metric" data-tone="${tone}"${icon === 'clock' ? ' title="今天至未来 3 天内到期的未完成任务"' : ''}><dt><span class="calendar-metric-icon">${lineIcon(calendarIcons[icon])}</span>${h(label)}</dt><dd>${value}</dd></div>`).join('')}</dl>
+    ${button('＋ 新建任务', 'dateTask', calendarOffset === 0 ? today : first, 'primary')}
+  </header>
+  <div class="row calendar-toolbar">
+    <div class="row calendar-navigation">${button('‹ 上一' + unit, 'calendarOffset', -1)}${button('回到本' + unit, 'calendarOffset', 'reset')}${button('下一' + unit + ' ›', 'calendarOffset', 1)}</div>
+    <div class="row calendar-mode" role="group" aria-label="日历时间范围">${chip('周', 'calendarMode', 'week', week)}${chip('月', 'calendarMode', 'month', !week)}</div>
+    <div class="calendar-account">${select('账号', 'calendarAccount', accountChoices(), calendarAccount)}</div>
+    <div class="row calendar-status-filters" role="group" aria-label="任务状态">${[['all','全部'],...Object.entries(taskStatuses)].map(([key,label]) => chip(label, 'calendarTaskStatus', key, calendarTaskStatus === key)).join('')}</div>
+  </div>
+  <div class="calendar" data-mode="${calendarMode}">${cells}</div>`;
 };
 
 let materialPlatform = '';
 let materialStatus = '';
 let materialCategory = '';
+let materialView = 'grid';
+let materialDateRange = '';
+let materialSort = '';
 let materialQuery = '';
 let sharedSheet;
 let sharedSheetError = '';
@@ -786,57 +892,13 @@ let sharedSheetLoading = false;
 let sharedSheetRequestedAt = 0;
 let sharedSheetQuery = '';
 let sharedSheetPage = 0;
+const materialMetrics = new Map();
+const materialMetricsPending = new Set();
 const materialCoverResults = new Map();
 const materialCoverQueued = new Set();
 const materialCoverQueue = [];
 let materialCoverScanning = 0;
 let materialCoverRedraw;
-
-// 素材标题：列表只显示清洗后的主要观点，完整标题保留在 tooltip 与编辑表单中
-function materialHeadline(raw) {
-  const full = String(raw || '').trim() || '（无标题）';
-  let text = full
-    .replace(/^@[^\s，,。！!？?]+\s*/u, '')
-    .replace(/#[^\s#，,。！!？?；;]+\s*/gu, '')
-    .replace(/[（(【\[]?\s*(?:播放量|播放数|观看量|观看次数|次播放|播放|views?)\s*[:：]?\s*[0-9]+(?:[.][0-9]+)?\s*(?:亿|万|w|W|k|K)?\s*[)）】\]]?/giu, '')
-    .replace(/[，,、；;\s]*[0-9]+(?:[.][0-9]+)?\s*(?:亿|万|w|W|k|K)?\s*(?:播放量|播放数|次播放|播放|观看量|观看次数|views?)/giu, '')
-    .replace(/[（(【\[][^）)】\]]{0,24}(?:总榜|热榜|榜第|排行榜|第[0-9]+位|榜单|热搜)[^）)】\]]{0,12}[）)】\]]?/gu, '')
-    .replace(/[，,、；;\s]*(?:抖音|快手|微博|B站|小红书)?(?:总榜|热榜|排行榜)?第?[0-9]+位\s*$/u, '')
-    .replace(/[\s，,、；;：:！!？?。.·\-—_|]+$/u, '')
-    .trim();
-  if (!text) text = full;
-  // 提炼主要观点：取前 1~2 个分句，控制在 26 字内
-  const parts = text.split(/[，,。！!？?；;、]+|\s{2,}/u).map(part => part.trim()).filter(Boolean);
-  let short = '';
-  for (const part of parts) {
-    if (short && short.length + part.length + 1 > 26) break;
-    short += (short ? '，' : '') + part;
-    if (short.length >= 14) break;
-  }
-  short = short || text;
-  if (short.length > 26) short = short.slice(0, 26) + '…';
-  return { short, full };
-}
-
-// 播放量：统一用 K / W 短显示，精确值放 tooltip
-function compactViews(value) {
-  const text = String(value ?? '').trim();
-  if (!text || text === '—') return { short: '—', full: '' };
-  const normalized = text.replace(/[,，\s]/g, '');
-  let num = Number(normalized);
-  if (!Number.isFinite(num)) {
-    const match = normalized.match(/^([0-9]+(?:[.][0-9]+)?)(亿|万|千|w|W|k|K)?(?:播放量?|次|views?)?$/iu);
-    if (!match) return { short: text.length > 8 ? text.slice(0, 8) + '…' : text, full: text };
-    const unit = { '亿': 1e8, '万': 1e4, '千': 1e3, w: 1e4, W: 1e4, k: 1e3, K: 1e3 }[match[2]] || 1;
-    num = Number(match[1]) * unit;
-  }
-  if (!Number.isFinite(num)) return { short: '—', full: text };
-  const trimZero = value => value.replace(/[.]0+$/, '');
-  const short = num < 1000 ? String(Math.round(num))
-    : num < 10000 ? trimZero((num / 1000).toFixed(1)) + 'K'
-      : trimZero((num / 10000).toFixed(num >= 10000000 ? 0 : 1)) + 'W';
-  return { short, full: text };
-}
 
 // 素材标题：去掉播放量、榜单排名等噪声，提炼主要观点用于列表展示（完整标题保留在 tooltip 与编辑表单中）
 function materialHeadline(raw) {
@@ -863,26 +925,32 @@ function materialHeadline(raw) {
   return { short, full };
 }
 
-// 播放量统一短显示：>=1万→W、>=1千→K；精确值放 tooltip
-function compactViews(value) {
+function materialViewCount(value) {
+  const text = String(value ?? '').normalize('NFKC').replace(/[,\s]/g, '');
+  const match = /^(\d+(?:\.\d+)?)(亿|万|千|[wk])?(?:播放量?|次|views?)?$/i.exec(text);
+  if (!match) return null;
+  const unit = { 亿: 1e8, 万: 1e4, 千: 1e3, w: 1e4, k: 1e3 }[match[2]?.toLowerCase()] ?? 1;
+  const count = Number(match[1]) * unit;
+  return Number.isFinite(count) ? count : null;
+}
+
+function compactMaterialViews(value) {
+  const count = materialViewCount(value);
+  if (count === null) return '—';
+  if (count < 1e3) return String(Math.round(count));
+  if (count >= 9950) return (Math.round(count / 1e3) / 10) + 'w';
+  return (Math.round(count / 100) / 10) + 'k';
+}
+
+function materialPublishedDay(value) {
   const text = String(value ?? '').trim();
-  if (!text || text === '—') return { short: '—', full: '' };
-  const normalized = text.replace(/[,，\s]/g, '');
-  let num = Number(normalized);
-  if (!Number.isFinite(num)) {
-    const match = normalized.match(/^(\d+(?:\.\d+)?)(亿|万|千|w|W|k|K)?(?:播放量?|次|views?)?$/iu);
-    if (!match) return { short: text.length > 8 ? text.slice(0, 8) + '…' : text, full: text };
-    num = Number(match[1]) * ({ '亿': 1e8, '万': 1e4, '千': 1e3, w: 1e4, W: 1e4, k: 1e3, K: 1e3 }[match[2]] || 1);
-  }
-  if (!Number.isFinite(num)) return { short: '—', full: text };
-  const trim = s => s.replace(/\.0+$/, '');
-  const short = num < 1000 ? String(Math.round(num))
-    : num < 10000 ? trim((num / 1000).toFixed(1)) + 'K'
-      : trim((num / 10000).toFixed(num >= 10000000 ? 0 : 1)) + 'W';
-  return { short, full: text };
+  const date = /^(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})(?:$|[日T\s])/.exec(text);
+  if (!date) return '—';
+  return [date[1], date[2].padStart(2, '0'), date[3].padStart(2, '0')].join('-');
 }
 
 function youtubeVideoId(url) {
+  if (!url) return '';
   let parsed;
   try { parsed = new URL(url); } catch { return ''; }
   const host = parsed.hostname.replace(/^www\./, '');
@@ -893,6 +961,27 @@ function youtubeVideoId(url) {
     else id = (parsed.pathname.match(/^\/(?:shorts|embed|live|v)\/([^/?#]+)/) || [])[1] || '';
   }
   return /^[\w-]{11}$/.test(id) ? id : '';
+}
+
+function tiktokVideoId(url) {
+  if (!url) return '';
+  try {
+    const parsed = new URL(url);
+    if (!['tiktok.com', 'www.tiktok.com', 'm.tiktok.com'].includes(parsed.hostname)) return '';
+    return /^\/@[\w.]+\/video\/(\d+)(?:\/|$)/.exec(parsed.pathname)?.[1] || '';
+  } catch { return ''; }
+}
+
+function syncedTikTokMaterial(url) {
+  const id = tiktokVideoId(url);
+  if (!id) return null;
+  for (const connection of Object.values(data.settings?.platformSync || {})) {
+    const sample = connection.latest;
+    if (connection.method !== 'tiktok-official' || !connection.openId || sample?.source !== 'tiktok-official' || sample.openId !== connection.openId) continue;
+    const video = sample.videos?.find(row => String(row.id) === id);
+    if (video) return video;
+  }
+  return null;
 }
 
 function materialPlayerSource(url) {
@@ -910,15 +999,22 @@ function materialPlayerSource(url) {
   return null;
 }
 
+function materialDurationLabel(value) {
+  const seconds = Math.floor(Number(value));
+  return Number.isFinite(seconds) && seconds > 0
+    ? Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0') : '';
+}
+
 function materialPreview(row) {
   const source = safeUrl(row.url);
   const player = materialPlayerSource(source);
   const platform = row.platform || '素材';
   const placeholder = `<span class="material-thumb-ph" aria-hidden="true">${platformIcon(platform)}<span>${h(platform)}</span></span>`;
-  const coverSource = materialCoverSource(row);
-  const cover = coverSource && materialCoverResults.get(coverSource) !== 'unavailable'
-    ? `<img class="material-thumb" src="${h(coverSource)}" alt="" loading="lazy" data-thumb-fallback="1">` : '';
-  const body = placeholder + cover + `<span class="material-thumb-play-overlay" aria-hidden="true">${player ? '▶' : '↗'}</span>`;
+  const durationLabel = materialDurationLabel(row.duration);
+  const videoId = youtubeVideoId(source);
+  const body = placeholder + materialCoverImage(row) +
+    (source ? `<span class="material-thumb-play-overlay" aria-hidden="true">${lineIcon(player ? 'm8 5 12 7-12 7V5Z' : 'M6 18 18 6M9 6h9v9')}</span>` : '') +
+    `<span class="material-thumb-duration"${durationLabel ? '' : ' hidden'}${videoId ? ` data-material-duration="${videoId}"` : ''}>${durationLabel}</span>`;
   const label = (player ? '播放视频：' : '打开原网页：') + (row.title || '');
   if (player) return `<button type="button" class="material-preview" data-action="playMaterial" data-value="${h(source)}" data-platform="${h(row.platform || '')}" aria-label="${h(label)}">${body}</button>`;
   if (source) return `<a class="material-preview" href="${h(source)}" target="_blank" rel="noopener noreferrer" data-platform="${h(row.platform || '')}" aria-label="${h(label)}">${body}</a>`;
@@ -932,10 +1028,24 @@ function materialCoverSource(row) {
   return id ? `https://i.ytimg.com/vi/${id}/mqdefault.jpg` : `/api/cover?u=${encodeURIComponent(source)}`;
 }
 
+function materialCoverImage(row) {
+  const source = materialCoverSource(row);
+  return source && materialCoverResults.get(source) !== 'unavailable'
+    ? `<img class="material-thumb" src="${h(source)}" alt="" loading="lazy" data-thumb-fallback="1">` : '';
+}
+
 function materialDisplayRow(item) {
   const sheet = item.sheet || {};
   const local = item.local || {};
-  return { ...sheet, ...local, url: local.url || sheet.url, platform: local.platform || sheet.platform };
+  const url = local.url || sheet.url;
+  const metrics = materialMetrics.get(youtubeVideoId(url))?.value || syncedTikTokMaterial(url);
+  const imported = String(local.hook || '');
+  const importedDate = /(?:^| · )发布时间[：:\s]+(\d{4}-\d{2}-\d{2})(?: · |$)/.exec(imported)?.[1];
+  const importedViews = /(?:^| · )播放量[：:\s]+([\d,.]+(?:[wk万亿])?)(?: · |$)/i.exec(imported)?.[1];
+  return { ...sheet, ...local, url, platform: local.platform || sheet.platform,
+    duration: metrics?.duration ?? local.duration ?? sheet.duration,
+    publishedAt: [metrics?.publishedAt, local.publishedAt, sheet.publishedAt, importedDate].find(value => materialPublishedDay(value) !== '—'),
+    views: [metrics?.views, local.views, sheet.views, importedViews].find(value => compactMaterialViews(value) !== '—') };
 }
 
 function materialCoverRank(item) {
@@ -951,13 +1061,15 @@ function scheduleMaterialCoverRedraw() {
   if (materialCoverRedraw) clearTimeout(materialCoverRedraw);
   materialCoverRedraw = setTimeout(() => {
     materialCoverRedraw = null;
-    if (route === 'materials' && !document.hidden) updateSharedLibraryTable();
+    if (document.hidden) return;
+    if (route === 'materials') updateSharedLibraryTable();
+    if (route === 'home') updateHomeMaterialCovers();
   }, 800);
 }
 
-function scanMaterialCovers() {
+function scanMaterialCovers(items = mergedLibraryItems()) {
   if (typeof Image !== 'function') return;
-  for (const item of mergedLibraryItems()) {
+  for (const item of items) {
     const source = materialCoverSource(materialDisplayRow(item));
     if (!source || materialCoverResults.has(source) || materialCoverQueued.has(source)) continue;
     materialCoverQueued.add(source);
@@ -990,8 +1102,10 @@ function materialUrlKey(url) {
   const source = safeUrl(url);
   if (!source) return '';
   try {
+    const id = youtubeVideoId(source);
+    if (id) return 'youtube:' + id;
     const parsed = new URL(source);
-    return parsed.hostname.replace(/^www\./, '') + parsed.pathname.replace(/\/+$/, '') + (parsed.hostname.includes('youtu') ? parsed.search : '');
+    return parsed.hostname.replace(/^www\./, '') + parsed.pathname.replace(/\/+$/, '');
   } catch { return source.toLowerCase(); }
 }
 
@@ -1046,48 +1160,83 @@ async function ensureSheetMaterial(index, status = 'pool') {
   return data.materials.find(row => row.id === newId);
 }
 
+function materialActionButton(label, action, value, icon) {
+  return `<button type="button" class="material-action-icon" data-action="${action}" data-value="${h(value)}" aria-label="${h(label)}" title="${h(label)}">${lineIcon(icon)}</button>`;
+}
+
+function materialEntry(item, row, plan = null) {
+  const local = item.local || {};
+  const source = safeUrl(row.url);
+  const headline = materialHeadline(row.title);
+  const title = source
+    ? `<a href="${h(source)}" target="_blank" rel="noopener noreferrer" title="${h(headline.full)}">${h(headline.short)}</a>`
+    : `<span title="${h(headline.full)}">${h(headline.short)}</span>`;
+  const videoId = youtubeVideoId(source);
+  const date = `<span class="material-date-cell"${videoId ? ` data-material-date="${videoId}"` : ''}>${materialPublishedDay(row.publishedAt)}</span>`;
+  const views = `<span class="material-views"${videoId ? ` data-material-views="${videoId}"` : ''}>${compactMaterialViews(row.views)}</span>`;
+  const currentStatus = local.status || 'pool';
+  const state = `<select class="state-select" data-tone="${statusTone(currentStatus)}" data-change="materialQuickStatus" ${local.id ? `data-id="${local.id}"` : `data-sheet-index="${item.sheetIndex}"`} aria-label="${h('修改状态：' + headline.full)}">${Object.entries(materialStatuses).map(([key, name]) => `<option value="${h(key)}"${currentStatus === key ? ' selected' : ''}>${h(name)}</option>`).join('')}</select>`;
+  const edit = materialActionButton('编辑', local.id ? 'edit' : 'editSharedMaterial',
+    local.id ? 'materials:' + local.id : item.sheetIndex, 'm15 5 4 4M4 20l4.5-1 12-12a2.8 2.8 0 0 0-4-4l-12 12L4 20Z');
+  const calendar = 'M7 3v4M17 3v4M4 10h16M4 5h16v16H4z';
+  const schedule = materialActionButton('加入排期', local.id ? 'scheduleMaterial' : 'scheduleSharedMaterial',
+    local.id || item.sheetIndex, calendar + 'M9 15.5h6m-3-3v6');
+  const platform = platformBadge(row.platform);
+  const category = h(row.direction || item.sheet?.category || '—');
+  const preview = materialPreview(row);
+  if (materialView === 'list') {
+    return [`<div class="material-title-cell">${preview}<div class="material-title-text">${title}</div></div>`, platform, category,
+      state, date, views, `<div class="material-card-actions">${edit}${schedule}</div>`];
+  }
+  const play = lineIcon('m8 5 12 7-12 7V5Z');
+  return `<article class="material-grid-card">${preview}
+    <div class="material-card-body">
+      <h2 class="material-title-text">${title}</h2>
+      <div class="material-card-meta">${platform}<span class="material-card-category">${category}</span><span class="material-card-views" title="播放量">${play}${views}</span></div>
+      <div class="material-card-footer">${date}${state}<div class="material-card-actions">${edit}${schedule}${plan
+        ? materialActionButton('查看计划', 'edit', 'tasks:' + plan.id, calendar + 'm9 15.5 2 2 4-4') : ''}</div></div>
+    </div>
+  </article>`;
+}
+
 function mergedLibraryTable() {
   const query = sharedSheetQuery.trim().toLowerCase();
-  const today = sharedSheet?.today;
-  const items = mergedLibraryItems().filter(item => {
+  const today = materialDateRange ? currentDate() : '';
+  const since = today ? dayShift(today, 1 - Number(materialDateRange)) : '';
+  const items = mergedLibraryItems().map(item => ({ item, row: materialDisplayRow(item) })).filter(({ item, row }) => {
     const sheet = item.sheet || {};
     const local = item.local || {};
-    const platform = local.platform || sheet.platform || '';
     const category = local.direction || sheet.category || '';
-    return (!materialPlatform || platform === materialPlatform) &&
+    const published = materialPublishedDay(row.publishedAt);
+    return (!materialPlatform || row.platform === materialPlatform) &&
       (!materialStatus || (materialStatus === 'not_imported' ? !local.id : (local.status || 'pool') === materialStatus)) &&
       (!materialCategory || category === materialCategory) &&
-      [local.title, sheet.title, sheet.originalTitle, sheet.category, local.direction, local.hook, platform, sheet.channel, sheet.date, local.date]
+      (!since || (published !== '—' && published >= since && published <= today)) &&
+      [local.title, sheet.title, sheet.originalTitle, category, local.hook, row.platform, sheet.channel, row.publishedAt, sheet.date, local.date]
         .some(value => String(value || '').toLowerCase().includes(query));
-  }).sort((a, b) => materialCoverRank(b) - materialCoverRank(a));
-  const limit = 25;
+  }).sort((a, b) => {
+    if (materialSort === 'views') return (materialViewCount(b.row.views) ?? -1) - (materialViewCount(a.row.views) ?? -1);
+    if (materialSort === 'date') {
+      const dateKey = row => row.publishedAt ? materialPublishedDay(row.publishedAt) : '';
+      return dateKey(b.row).localeCompare(dateKey(a.row));
+    }
+    return materialCoverRank(b.item) - materialCoverRank(a.item);
+  });
+  if (!items.length) return empty(query || materialPlatform || materialStatus || materialCategory || since ? '没有匹配的素材。' : '还没有素材。');
+  const limit = materialView === 'grid' ? 8 : 25;
   const pageCount = Math.max(1, Math.ceil(items.length / limit));
   sharedSheetPage = Math.min(sharedSheetPage, pageCount - 1);
-  const rows = items.slice(sharedSheetPage * limit, (sharedSheetPage + 1) * limit).map(item => {
-    const sheet = item.sheet || {};
-    const local = item.local || {};
-    const source = safeUrl(local.url || sheet.url);
-    const rawTitle = local.title || sheet.title || '（无标题）';
-    const headline = materialHeadline(rawTitle);
-    const titleTooltip = headline.full + (local.hook ? ' · ' + String(local.hook).slice(0, 80) : '');
-    const titleInner = source
-      ? `<a href="${h(source)}" target="_blank" rel="noopener noreferrer" title="${h(headline.full)}">${h(headline.short)}</a>`
-      : `<span title="${h(headline.full)}">${h(headline.short)}</span>`;
-    const titleCell = `<div class="material-title-cell" title="${h(titleTooltip)}">${materialPreview(materialDisplayRow(item))}<div class="material-title-text">${titleInner}</div></div>`;
-    const dateCell = `<span class="material-date-cell">${h(local.date || sheet.date || '—')}${!local.id && sheet.date && sheet.date === today ? badge('今日新增') : ''}</span>`;
-    const currentStatus = local.status || 'pool';
-    const statusCell = `<select class="state-select" data-tone="${statusTone(currentStatus)}" data-change="materialQuickStatus" ${local.id ? `data-id="${local.id}"` : `data-sheet-index="${item.sheetIndex}"`} aria-label="${h('修改状态：' + headline.full)}">${Object.entries(materialStatuses).map(([key, name]) => `<option value="${h(key)}"${currentStatus === key ? ' selected' : ''}>${h(name)}</option>`).join('')}</select>`;
-    const actionCell = local.id
-      ? `<div class="row">${button('编辑', 'edit', 'materials:' + local.id, 'text-button')}${button('加入排期', 'scheduleMaterial', local.id, 'text-button')}</div>`
-      : `<div class="row">${button('编辑', 'editSharedMaterial', item.sheetIndex, 'text-button')}${button('加入排期', 'scheduleSharedMaterial', item.sheetIndex, 'text-button')}</div>`;
-    const views = compactViews(sheet.views);
-    const viewsCell = `<span class="material-views"${views.full ? ` title="${h(views.full + ' 次播放')}"` : ''}>${h(views.short)}</span>`;
-    return [titleCell, platformBadge(local.platform || sheet.platform) || '—', h(local.direction || sheet.category || '—'),
-      statusCell, dateCell, viewsCell, actionCell];
-  });
-  if (!items.length) return empty(query || materialPlatform || materialStatus || materialCategory ? '没有匹配的素材。' : '表格里还没有素材，等待首次同步。');
-  return table(['素材', '平台', '分类', '状态', '日期', '播放量', '操作'], rows) +
-    `<div class="row filters"><span class="muted">${items.length} 条 · 第 ${sharedSheetPage + 1} / ${pageCount} 页</span>
+  const plans = new Map();
+  if (materialView === 'grid') {
+    for (const task of newest(data.tasks.filter(task => task.material_id && task.status !== 'done'))) {
+      if (!plans.has(task.material_id)) plans.set(task.material_id, task);
+    }
+  }
+  const rows = items.slice(sharedSheetPage * limit, (sharedSheetPage + 1) * limit)
+    .map(({ item, row }) => materialEntry(item, row, plans.get(item.local?.id)));
+  const content = materialView === 'grid' ? `<div class="material-grid">${rows.join('')}</div>`
+    : table(['素材', '平台', '分类', '状态', '发布日期', '播放量', '操作'], rows);
+  return content + `<div class="row material-pagination"><span class="muted">${items.length} 条 · 第 ${sharedSheetPage + 1} / ${pageCount} 页</span>
     ${sharedSheetPage ? button('上一页', 'sharedMaterialPage', sharedSheetPage - 1) : ''}
     ${sharedSheetPage + 1 < pageCount ? button('下一页', 'sharedMaterialPage', sharedSheetPage + 1) : ''}</div>`;
 }
@@ -1105,7 +1254,49 @@ function sharedLibraryStatus() {
 
 function updateSharedLibraryTable() {
   const table = $('shared-material-table');
-  if (table) table.innerHTML = mergedLibraryTable();
+  if (table) {
+    table.innerHTML = mergedLibraryTable();
+    refreshVisibleMaterialMetrics();
+  }
+}
+
+async function refreshVisibleMaterialMetrics(force = false) {
+  const table = $('shared-material-table');
+  if (route !== 'materials' || !table?.querySelectorAll) return;
+  const ids = [...new Set([...table.querySelectorAll('[data-material-views]')].map(node => node.dataset.materialViews))]
+    .filter(id => !materialMetricsPending.has(id) && (force || (materialMetrics.get(id)?.expires ?? 0) <= Date.now()));
+  if (!ids.length) return;
+  for (const id of ids) materialMetricsPending.add(id);
+  try {
+    const params = new URLSearchParams({ ids: ids.join(',') });
+    if (force) params.set('refresh', '1');
+    const reply = await fetch('/api/video/materials/metrics?' + params);
+    if (!reply.ok) return;
+    const result = await reply.json();
+    for (const id of ids) {
+      const value = result[id] || materialMetrics.get(id)?.value;
+      materialMetrics.set(id, { value, expires: Date.now() + (result[id] ? 30 : 5) * 60_000 });
+    }
+    if (route !== 'materials') return;
+    if (materialSort || materialDateRange) {
+      updateSharedLibraryTable();
+      return;
+    }
+    $('shared-material-table')?.querySelectorAll('[data-material-date], [data-material-views], [data-material-duration]').forEach(cell => {
+      const id = cell.dataset.materialDate || cell.dataset.materialViews || cell.dataset.materialDuration;
+      const metrics = materialMetrics.get(id)?.value;
+      if (cell.dataset.materialDate && metrics?.publishedAt) cell.textContent = materialPublishedDay(metrics.publishedAt);
+      if (cell.dataset.materialViews && metrics?.views != null) cell.textContent = compactMaterialViews(metrics.views);
+      if (cell.dataset.materialDuration && metrics?.duration > 0) {
+        cell.textContent = materialDurationLabel(metrics.duration);
+        cell.hidden = false;
+      }
+    });
+  } catch {
+    // The table remains usable with source records when the network is unavailable.
+  } finally {
+    for (const id of ids) materialMetricsPending.delete(id);
+  }
 }
 
 async function refreshSharedLibrary(force = false) {
@@ -1127,7 +1318,11 @@ async function refreshSharedLibrary(force = false) {
       if (state === 'available' || state === 'unavailable') materialCoverResults.set(materialCoverSource({ url: source }), state);
     }
     sharedSheetError = next.warning || '';
-    if (changed) updateSharedLibraryTable();
+    if (changed) {
+      $('material-category-filters').innerHTML = materialCategoryChips();
+      $('material-platform-filter').innerHTML = materialPlatformSelect();
+      updateSharedLibraryTable();
+    }
     scanMaterialCovers();
   } catch (error) {
     sharedSheetError = error.message;
@@ -1144,31 +1339,47 @@ function ensureMaterialPlayer() {
   dialog = document.createElement('dialog');
   dialog.id = 'material-player';
   dialog.className = 'material-player';
+  dialog.setAttribute('aria-labelledby', 'material-preview-title');
   dialog.addEventListener('close', () => { dialog.innerHTML = ''; });
   document.body.appendChild(dialog);
   return dialog;
+}
+
+function showMaterialPreview(item, player) {
+  const row = item ? materialDisplayRow(item) : {};
+  const source = player?.source || safeUrl(row.url);
+  const cover = player ? '' : materialCoverImage(row);
+  const sheet = item?.sheet || {};
+  const local = item?.local || {};
+  const fields = [
+    ['平台', row.platform], ['频道', sheet.channel], ['分类', row.direction || sheet.category],
+    ['发布时间', materialPublishedDay(row.publishedAt)], ['收录日期', row.date], ['播放量', compactMaterialViews(row.views)],
+    ['素材状态', local.id ? materialStatuses[local.status || 'pool'] : '未入库']
+  ].filter(([, value]) => value && value !== '—' && value !== '未知');
+  const dialog = ensureMaterialPlayer();
+  dialog.classList.toggle('is-portrait', !!player?.portrait);
+  dialog.classList.toggle('is-details-only', !player && !cover);
+  const content = player?.kind === 'video'
+    ? `<video src="${h(player.source)}" controls autoplay playsinline preload="metadata"></video>`
+    : player ? `<iframe src="${h(player.embed)}" title="${h(player.platform)} 视频预览" referrerpolicy="origin" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen></iframe>` : cover;
+  const media = content ? `<div class="material-player-main"><div class="material-player-frame${player ? '' : ' material-player-still'}">${content}</div>${player ? '<p class="material-player-hint">若播放器空白或连接超时，请使用右上角入口在原平台观看；站内播放受平台和当前网络限制。</p>' : ''}</div>` : '';
+  const details = `<aside class="material-player-info"><span class="material-player-eyebrow">素材信息</span><h2>${h(row.title || '视频素材')}</h2>${sheet.originalTitle && sheet.originalTitle !== row.title ? `<p class="material-player-original">${h(sheet.originalTitle)}</p>` : ''}<dl>${fields.map(([name, value]) => `<div><dt>${h(name)}</dt><dd>${h(value)}</dd></div>`).join('')}</dl>${[['素材备注', local.hook], ['内容结构', local.structure], ['可复用的地方', local.reusable]].filter(([, value]) => value).map(([label, value]) => `<div class="material-player-note"><strong>${label}</strong><p>${h(value)}</p></div>`).join('')}${player ? '<div class="material-analysis-note"><strong>视频拆解</strong><p>现有引擎支持对已取得的视频文件进行拆解。素材库链接与付费结账尚未接通，此处暂不提供付费操作。</p></div>' : ''}</aside>`;
+  const previewTitle = player ? '视频预览' : '素材预览';
+  const original = source ? `<a class="text-button" href="${h(source)}" target="_blank" rel="noopener noreferrer">${player ? `在${h(player.platform)}打开` : '打开原始链接'} ↗</a>` : '';
+  dialog.innerHTML = `<header class="material-player-head"><strong id="material-preview-title">${previewTitle}</strong><div class="row">${original}<button type="button" class="material-player-close" data-action="closeMaterialPlayer" aria-label="关闭${previewTitle}">×</button></div></header><div class="material-player-layout">${media}${details}</div>`;
+  dialog.showModal();
 }
 
 actions.playMaterial = url => {
   const player = materialPlayerSource(url);
   if (!player) return;
   const item = mergedLibraryItems().find(entry => safeUrl(materialDisplayRow(entry).url) === player.source);
-  const row = item ? materialDisplayRow(item) : {};
-  const sheet = item?.sheet || {};
-  const local = item?.local || {};
-  const fields = [
-    ['平台', row.platform], ['频道', sheet.channel], ['分类', row.direction || sheet.category],
-    ['发布时间', sheet.publishedAt], ['收录日期', row.date], ['播放量', sheet.views ? compactViews(sheet.views).short : ''],
-    ['素材状态', local.id ? materialStatuses[local.status || 'pool'] : '未入库']
-  ].filter(([, value]) => value && value !== '—' && value !== '未知');
-  const dialog = ensureMaterialPlayer();
-  dialog.classList.toggle('is-portrait', !!player.portrait);
-  const content = player.kind === 'video'
-    ? `<video src="${h(player.source)}" controls autoplay playsinline preload="metadata"></video>`
-    : `<iframe src="${h(player.embed)}" title="${h(player.platform)} 视频预览" referrerpolicy="origin" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen></iframe>`;
-  const details = `<aside class="material-player-info"><span class="material-player-eyebrow">素材信息</span><h2>${h(row.title || '视频素材')}</h2>${sheet.originalTitle && sheet.originalTitle !== row.title ? `<p class="material-player-original">${h(sheet.originalTitle)}</p>` : ''}<dl>${fields.map(([name, value]) => `<div><dt>${h(name)}</dt><dd>${h(value)}</dd></div>`).join('')}</dl>${local.hook ? `<div class="material-player-note"><strong>素材备注</strong><p>${h(local.hook)}</p></div>` : ''}<div class="material-analysis-note"><strong>视频拆解</strong><p>现有引擎支持对已取得的视频文件进行拆解。素材库链接与付费结账尚未接通，此处暂不提供付费操作。</p></div></aside>`;
-  dialog.innerHTML = `<header class="material-player-head"><strong>视频预览</strong><div class="row"><a class="text-button" href="${h(player.source)}" target="_blank" rel="noopener noreferrer">在${h(player.platform)}打开 ↗</a><button type="button" class="material-player-close" data-action="closeMaterialPlayer" aria-label="关闭视频预览">×</button></div></header><div class="material-player-layout"><div class="material-player-main"><div class="material-player-frame">${content}</div><p class="material-player-hint">若播放器空白或连接超时，请使用右上角入口在原平台观看；站内播放受平台和当前网络限制。</p></div>${details}</div>`;
-  dialog.showModal();
+  showMaterialPreview(item, player);
+};
+actions.previewHomeMaterial = id => {
+  const item = mergedLibraryItems().find(entry => entry.local && String(entry.local.id) === String(id));
+  if (!item) throw new Error('这条素材已不在素材库中。');
+  showMaterialPreview(item, materialPlayerSource(materialDisplayRow(item).url));
 };
 actions.closeMaterialPlayer = () => $('material-player')?.close();
 document.addEventListener('error', event => {
@@ -1182,10 +1393,31 @@ actions.scheduleSharedMaterial = async index => {
   const row = await ensureSheetMaterial(index);
   actions.scheduleMaterial(row.id);
 };
-actions.refreshSharedLibrary = () => refreshSharedLibrary(true);
+actions.refreshSharedLibrary = async (_value, control) => {
+  if (control) {
+    control.disabled = true;
+    control.setAttribute('aria-busy', 'true');
+  }
+  try {
+    await Promise.all([refreshSharedLibrary(true), refreshVisibleMaterialMetrics(true)]);
+  } finally {
+    if (control) {
+      control.disabled = false;
+      control.removeAttribute('aria-busy');
+    }
+  }
+};
 actions.sharedMaterialPage = value => { sharedSheetPage = Number(value); updateSharedLibraryTable(); };
 setInterval(refreshSharedLibrary, 30_000);
 
+actions.materialView = value => {
+  if (value === materialView) return;
+  materialView = value === 'list' ? 'list' : 'grid';
+  sharedSheetPage = 0;
+  render();
+};
+actions.materialDateRange = value => { materialDateRange = value; sharedSheetPage = 0; render(); };
+actions.materialSort = value => { materialSort = value; sharedSheetPage = 0; render(); };
 actions.materialPlatform = value => { materialPlatform = value; sharedSheetPage = 0; render(); };
 actions.materialStatus = value => { materialStatus = value; sharedSheetPage = 0; render(); };
 actions.materialCategory = value => { materialCategory = materialCategory === value ? '' : value; sharedSheetPage = 0; render(); };
@@ -1224,23 +1456,47 @@ document.addEventListener('input', event => {
   if (!event.isComposing) filterMaterials(event.target);
 });
 document.addEventListener('compositionend', event => filterMaterials(event.target));
-renderers.materials = () => {
-  scanMaterialCovers();
-  const platformOptions = { '': '全部平台', ...Object.fromEntries([...new Set([
-    ...data.materials.map(row => row.platform), ...(sharedSheet?.items || []).map(row => row.platform)
-  ].filter(Boolean))].sort().map(name => [name, name])) };
-  const statusOptions = { '': '全部状态', ...materialStatuses, not_imported: '未入库（表格新素材）' };
+const lineIcon = path => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${path}"/></svg>`;
+
+function materialPlatformSelect() {
+  const names = [...new Set(mergedLibraryItems().map(item => materialDisplayRow(item).platform).filter(Boolean))].sort();
+  return select('平台', 'materialPlatform', { '': '全部平台', ...Object.fromEntries(names.map(name => [name, name])) }, materialPlatform);
+}
+
+function materialCategoryChips() {
   const categories = [...new Set(mergedLibraryItems().map(({ sheet, local }) =>
     String(local?.direction || sheet?.category || '').trim()).filter(Boolean))].sort();
-  const categoryChips = categories.length
-    ? `<div class="row filters material-category-chips"><span class="group-label">分类</span>${chip('全部', 'materialCategory', '', !materialCategory)}${categories.map(name => chip(name, 'materialCategory', name, materialCategory === name)).join('')}</div>`
-    : '';
-  const header = heading('素材库', 'Google 表格自动刷新；可直接设置状态、编辑或加入排期。可播放视频点封面站内预览，其他素材打开原网页。', editNew('＋ 新增素材', 'materials'));
-  const filters = categoryChips +
-    `<div class="row filters"><input id="shared-material-search" type="search" aria-label="搜索素材" placeholder="搜索标题、平台、分类、频道或日期" value="${h(sharedSheetQuery)}">${button('立即刷新', 'refreshSharedLibrary')}</div>
-    <div class="row filters">${select('平台', 'materialPlatform', platformOptions, materialPlatform)}${select('状态', 'materialStatus', statusOptions, materialStatus)}</div>
-    <p class="sub" id="shared-material-status" role="status">${h(sharedLibraryStatus())}</p>`;
-  return header + filters + `<div id="shared-material-table">${mergedLibraryTable()}</div>`;
+  return `<span class="group-label">分类</span>${chip('全部', 'materialCategory', '', !materialCategory)}${categories.map(name => chip(name, 'materialCategory', name, materialCategory === name)).join('')}`;
+}
+
+renderers.materials = () => {
+  scanMaterialCovers();
+  const layers = lineIcon('m12 2 10 5.5L12 13 2 7.5 12 2ZM2 12l10 5.5L22 12M2 16.5 12 22l10-5.5');
+  const search = lineIcon('M21 21l-4.3-4.3M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z');
+  const grid = lineIcon('M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z');
+  const list = lineIcon('M9 5h12M9 12h12M9 19h12M3 5h1M3 12h1M3 19h1');
+  const refresh = lineIcon('M20 7v5h-5M20 12a8 8 0 1 0-2.3 5.7');
+  const statusOptions = { '': '全部状态', ...materialStatuses, not_imported: '未入库（表格新素材）' };
+  return `<header class="material-hero">
+    <div class="material-hero-icon">${layers}</div>
+    <div class="material-hero-copy"><h1>内容灵感</h1><p class="sub">集中管理选题、参考内容和素材文件。</p></div>
+    ${editNew('＋ 新增素材', 'materials')}
+  </header>
+  <div class="material-view-bar">
+    <div id="material-category-filters" class="row material-category-chips">${materialCategoryChips()}</div>
+    <div class="material-view-switch" role="group" aria-label="素材视图">${[['grid', '网格', grid], ['list', '列表', list]].map(([value, label, icon]) =>
+      `<button type="button" data-action="materialView" data-value="${value}" aria-pressed="${materialView === value}">${icon}<span>${label}</span></button>`).join('')}</div>
+  </div>
+  <div class="material-toolbar">
+    <div class="material-search-field">${search}<input id="shared-material-search" type="search" aria-label="搜索素材" placeholder="搜索标题、平台、分类" value="${h(sharedSheetQuery)}"></div>
+    <div class="material-filter" id="material-platform-filter">${materialPlatformSelect()}</div>
+    <div class="material-filter">${select('状态', 'materialStatus', statusOptions, materialStatus)}</div>
+    <div class="material-filter">${select('日期', 'materialDateRange', { '': '不限时间', 7: '近 7 天', 30: '近 30 天', 90: '近 90 天' }, materialDateRange)}</div>
+    <div class="material-filter material-sort">${select('排序', 'materialSort', { '': '封面优先', views: '播放量从高到低', date: '最新发布' }, materialSort)}</div>
+    <button type="button" class="material-refresh" data-action="refreshSharedLibrary">${refresh}<span>立即刷新</span></button>
+  </div>
+  <div id="shared-material-table" class="material-board" data-view="${materialView}">${mergedLibraryTable()}</div>
+  <p class="sub" id="shared-material-status" role="status">${h(sharedLibraryStatus())}</p>`;
 };
 
 function statsStrip(cards) {
@@ -1435,9 +1691,9 @@ renderers.revenue = () => {
 };
 
 const productionFormats = [
-  ['trends', '趋势爆款改写', { source: '趋势爆款素材表。参考原观点，重写表达、例子和比喻。', style: '钩子 → 承诺 → 生活比喻 → 三步递进 → 反例 → 数字验证 → 口诀。', language: '中英文按期确定，横屏 16:9', voice: '随当期语言定', target: 'YouTube Options Navigator 为主。TikTok 用手机发布。' }],
-  ['course', '课程改写', { source: '课程图片、大纲和文字稿。以文字稿为内容依据。', style: 'PPT 加火柴人。固定主角，按期调整配色和版式。', language: '英文，横屏 16:9', voice: 'Aria 女声', target: 'YouTube Options Navigator' }],
-  ['landlord', '纯科普改写 · The Landlord Method', { source: '低 Delta 信用价差、LEAPS 和 The Wheel。', style: '白板手写，搭配卡片和关键步骤。', language: '英文，横屏 16:9', voice: '男声', target: 'YouTube Options Navigator' }],
+  ['trends', '趋势爆款改写', { source: '趋势爆款素材表。参考原观点，重写表达、例子和比喻。', style: '钩子 → 承诺 → 生活比喻 → 三步递进 → 反例 → 数字验证 → 口诀。', language: '中英文按期确定，横屏 16:9', voice: '随当期语言定', target: '' }],
+  ['course', '课程改写', { source: '课程图片、大纲和文字稿。以文字稿为内容依据。', style: 'PPT 加火柴人。固定主角，按期调整配色和版式。', language: '英文，横屏 16:9', voice: 'Aria 女声', target: '' }],
+  ['landlord', '科普改写', { source: '公开资料、事实核对和教学示例。', style: '白板手写，搭配卡片和关键步骤。', language: '英文，横屏 16:9', voice: '男声', target: '' }],
   ['news', '热点视频', { source: '具体公司或人物热点。素材对应内容。', style: '配音、字幕和画面逐句对应，呈现关键观点和数字。', language: '语言随选题定，横屏 16:9', voice: '随选题定', target: '' }]
 ];
 const productionFields = { source: '来源', style: '形式', language: '语言与画幅', voice: '配音', target: '目标账号', schedule: '制作时间或频率' };
@@ -1508,17 +1764,4 @@ actions.previewVideo = id => {
     player.load();
   });
 };
-renderers.automation = () => {
-  const plans = productionFormats.map(([key, name, defaults]) => {
-    const configured = data.settings.productionFormats?.[key];
-    const config = { ...defaults, ...configured };
-    return panel(name, `<dl class="plan-detail">${Object.entries(productionFields).map(([fieldKey, label]) => `<dt>${label}</dt><dd>${h(config[fieldKey] || '待定')}</dd>`).join('')}</dl>`, configured ? '本地方案已保存' : '原版参考方案', button('编辑方案', 'editProduction', key));
-  }).join('');
-  return '<div class="video-page-heading">' + heading('视频管理', '查看生成进度、审核成片并跟踪发布结果。',
-    '<div class="row video-heading-actions">' + button('检查项', 'videoCheckTemplates') + button('任务调度','openVideoDispatch') +
-    button('新建生成任务', 'newVideoJob', '', 'primary') +
-    editButton('添加成片', 'reviewQueue') + '</div>') + '</div>' +
-    renderVideoDesk() +
-    '<details class="panel video-settings"><summary>平台集成与授权</summary><div class="card-grid">' + youtubeConnectionPanel() + integrationPanel() + '</div></details>' +
-    '<details class="panel video-settings"><summary>制作方案</summary><div class="card-grid production-grid">' + plans + '</div></details>';
-};
+renderers.automation = () => renderVideoDesk();

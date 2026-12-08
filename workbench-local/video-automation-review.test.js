@@ -13,6 +13,7 @@ test('series uses manually chosen landscape ratio and manuscript tail survives s
     const voices = path.join(folder, 'voices');
     await fs.mkdir(voices);
     await fs.writeFile(path.join(voices, 'en_US-amy-low.onnx'), '');
+    await fs.writeFile(path.join(voices, 'en_US-amy-low.onnx.json'), '{}');
     process.env.WORKBENCH_VOICES_DIR = voices;
     const data = { accounts:[{id:1,name:'Test',platform:'YouTube'}], reviewQueue:[], settings:{} };
     let response;

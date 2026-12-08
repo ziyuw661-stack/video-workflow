@@ -1,5 +1,6 @@
 'use strict';
 const path = require('node:path');
+const os = require('node:os');
 const fs = require('node:fs/promises');
 const { createReadStream, createWriteStream, existsSync } = require('node:fs');
 const { createHash, randomUUID } = require('node:crypto');
@@ -48,6 +49,17 @@ const voiceCatalog = {
   'de_DE-thorsten-medium':      { label:'德语男声 · Thorsten', gender:'男', lang:'de-DE', file:'de_DE-thorsten-medium.onnx' }
 };
 // 与 create-flow.js 的 FLOW_LANGUAGES 保持一致。
+const voicePreviewSamples = {
+  'en-US': 'Hello, and welcome. This is a preview of the voice selected for your video narration.',
+  'en-GB': 'Hello, and welcome. This is a preview of the voice selected for your video narration.',
+  'ko-KR': '안녕하세요. 선택한 동영상 내레이션 목소리를 들어 보세요.',
+  'ja-JP': 'こんにちは。選択した動画ナレーションの音声をお聞きください。',
+  'zh-CN': '你好，这是你选中的视频旁白音色试听。',
+  'es-ES': 'Hola. Esta es una muestra de la voz seleccionada para tu vídeo.',
+  'fr-FR': 'Bonjour. Voici un aperçu de la voix sélectionnée pour votre vidéo.',
+  'de-DE': 'Hallo. Hier hören Sie eine Vorschau der ausgewählten Stimme für Ihr Video.'
+};
+const voicePreviews = new Map();
 const videoLanguages = ['en-US','en-GB','ko-KR','ja-JP','zh-CN','es-ES','fr-FR','de-DE'];
 const isYoutube = account => ['youtube','yt'].includes(String(account?.platform || '').trim().toLowerCase());
 const managed = row => Boolean(row.localJobId || row.localMedia || row.reviewLock || row.receipt);
@@ -146,8 +158,34 @@ function createVideoAutomation({ root, readData, transact, reply, requestJson, o
   function availableVoices() {
     const voicesDir = process.env.WORKBENCH_VOICES_DIR || path.join(workspace, '.video-tools', 'voices');
     return Object.entries(voiceCatalog)
-      .filter(([, voice]) => existsSync(path.join(voicesDir, voice.file)))
+      .filter(([, voice]) => existsSync(path.join(voicesDir, voice.file)) && existsSync(path.join(voicesDir, voice.file + '.json')))
       .map(([id, voice]) => ({ id, ...voice }));
+  }
+
+  async function previewFixedVoice(id) {
+    const voice = availableVoices().find(item => item.id === id);
+    if (!voice) throw error('本机未安装所选配音模型', 404);
+    if (!voicePreviews.has(id)) {
+      const preview = (async () => {
+        const { worker, python, env } = await runtime();
+        const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'orin-voice-preview-'));
+        try {
+          const request = path.join(directory, 'request.json');
+          const output = path.join(directory, 'preview.wav');
+          await fs.writeFile(request, JSON.stringify({ voice:id, text:voicePreviewSamples[voice.lang], output }));
+          await probe(python, [path.join(worker, 'voice_preview.py'), request], { cwd:worker, env, timeout:90000, windowsHide:true });
+          return await fs.readFile(output);
+        } finally {
+          await fs.rm(directory, { recursive:true, force:true });
+        }
+      })().catch(failure => {
+        voicePreviews.delete(id);
+        console.error('Piper preview failed:', id, failure.stderr || failure.message);
+        throw error('本机配音试听生成失败', 502);
+      });
+      voicePreviews.set(id, preview);
+    }
+    return voicePreviews.get(id);
   }
 
   async function findSpecs() {
@@ -407,10 +445,10 @@ function createVideoAutomation({ root, readData, transact, reply, requestJson, o
     const logPath = path.join(outputRoot, job.output + '.log');
     const log = await fs.open(logPath, 'wx');
     const signal = AbortSignal.timeout(45 * 60000);
-    function run(args) {
+    function run(args, executable = python, processEnv = env) {
       return new Promise((resolve, reject) => {
-        const child = spawn(python, args, {
-          cwd: worker, env, windowsHide: true, stdio: ['ignore', log.fd, log.fd], signal
+        const child = spawn(executable, args, {
+          cwd: worker, env:processEnv, windowsHide: true, stdio: ['ignore', log.fd, log.fd], signal
         });
         let startError;
         child.on('error', err => { startError = err; });
@@ -437,7 +475,9 @@ function createVideoAutomation({ root, readData, transact, reply, requestJson, o
           ...(job.styleSnapshot ? { style: {
             background: job.styleSnapshot.background, foreground: job.styleSnapshot.foreground, accent: job.styleSnapshot.accent
           } } : {}) }), { flag: 'wx' });
-        await run([path.join(worker, 'prepare_narration.py'), request]);
+        const narration = [path.join(worker, 'prepare_narration.py'), request];
+        if (clone) await run(narration, voiceClones.python(), { ...env, WORKBENCH_VOICE_CLONE_MODEL:voiceClones.model(), HF_HUB_OFFLINE:'1' });
+        else await run(narration);
         input = path.join(draft, 'production.json');
       }
       const useTeamRenderer = Boolean(job.brief) || ['whiteboard_basic','stickman_story','media_montage','pet_cartoon'].includes(job.module);
@@ -885,6 +925,10 @@ function createVideoAutomation({ root, readData, transact, reply, requestJson, o
           .map(async a => [a.id, await youtubeReady(privateDir, a.id)]));
         const cloneStatus = voiceClones ? await voiceClones.status() : { available: false, reason: '未配置' };
         return statusJson(res, { specs: await findSpecs(), worker: existsSync(path.join(worker, 'produce.py')) && existsSync(path.join(worker, 'team-render', 'produce.py')), modules: videoModules, voices: availableVoices(), personalVoices: voiceClones ? await voiceClones.list() : [], voiceClone: cloneStatus, python: path.isAbsolute(python) ? existsSync(python) : null, connection: Object.fromEntries(connection) });
+      }
+      const voicePreview = /^\/api\/video\/voice-preview\/([A-Za-z0-9_-]+)$/.exec(pathname);
+      if (req.method === 'GET' && voicePreview) {
+        return reply(res, 200, await previewFixedVoice(voicePreview[1]), 'audio/wav');
       }
       const progress = /^\/api\/video\/progress\/([0-9a-f-]{36})$/.exec(pathname);
       if (req.method === 'GET' && progress) {

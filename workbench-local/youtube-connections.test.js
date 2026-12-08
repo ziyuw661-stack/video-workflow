@@ -61,6 +61,9 @@ test('browser OAuth binds by member and account, checks channel identity, and re
       if (data.has('code')) {
         assert.equal(data.get('redirect_uri'), redirect);
         assert.ok(data.get('code_verifier'));
+      } else {
+        assert.equal(data.get('grant_type'), 'refresh_token');
+        assert.equal(data.get('refresh_token'), 'r1');
       }
       return Response.json({access_token:'a' + selector,refresh_token:'r' + selector,scope:scopes});
     }
@@ -86,16 +89,35 @@ test('browser OAuth binds by member and account, checks channel identity, and re
   }
   const accept = (input, state, number) => youtube.finish({ ...input,
     params:new URLSearchParams({state,code:String(number)}),getAccount:async () => input.account });
-  const saved = await start({ ...first, expectedChannel: channels[0] });
-  await assert.rejects(accept({ ...first,memberId:'b',dir:memberB },saved,0), /失效/);
-  assert.equal((await accept(first,saved,0)).result,'connected');
-  await assert.rejects(accept(first,saved,0),/失效/);
-  assert.equal((await youtube.status(memberA,1)).channelId,channels[0]);
-  assert.equal((await youtube.status(memberB,1)).connected,false);
-  const second = {...first,account:{id:2}};
-  await assert.rejects(accept(second,await start(second),0),/另一条账号/);
-  assert.equal((await accept(second,await start(second),1)).result,'connected');
-  assert.equal((await youtube.status(memberA,2)).channelId,channels[1]);
+  async function saveBound(input, draft, expectedChannel) {
+    assert.equal(draft.result, 'confirm');
+    assert.equal(draft.accountId, input.account.id);
+    return youtube.confirm({ ...input, key: draft.confirmation, action: 'save', save: async (profile, id, bind) => {
+      assert.equal(id, input.account.id);
+      assert.equal(profile.id, expectedChannel);
+      await bind(input.account);
+      return id;
+    } });
+  }
+
+  const firstConnection = { ...first, expectedChannel: channels[0] };
+  await assert.rejects(accept(first, await start(firstConnection), 1), /频道与当前 ORIN 账号不匹配/);
+  const firstState = await start(firstConnection);
+  await assert.rejects(accept({ ...first, memberId: 'b', dir: memberB }, firstState, 0), /失效/);
+  const firstDraft = await accept(first, firstState, 0);
+  await assert.rejects(accept(first, firstState, 0), /失效/);
+  assert.equal((await youtube.status(memberA, 1)).connected, false);
+  assert.deepEqual(await saveBound(first, firstDraft, channels[0]), { id: 1 });
+  assert.equal((await youtube.status(memberA, 1)).channelId, channels[0]);
+  assert.equal((await youtube.status(memberB, 1)).connected, false);
+
+  const second = { ...first, account: { id: 2 } };
+  const duplicate = await accept(second, await start(second), 0);
+  await assert.rejects(saveBound(second, duplicate, channels[0]), /另一条账号/);
+  assert.equal((await youtube.status(memberA, 2)).connected, false);
+  const secondDraft = await accept(second, await start(second), 1);
+  assert.deepEqual(await saveBound(second, secondDraft, channels[1]), { id: 2 });
+  assert.equal((await youtube.status(memberA, 2)).channelId, channels[1]);
   const file = path.join(privateRoot,'sample.mp4');
   await fs.writeFile(file,'fixture media');
   const receipt = await uploadYoutube({privateDir:memberA,accountId:2,file,row:{title:'Private upload fixture'},privacy:'private'});

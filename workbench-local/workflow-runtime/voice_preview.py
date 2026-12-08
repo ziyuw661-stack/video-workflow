@@ -4,19 +4,21 @@ import os
 import sys
 from pathlib import Path
 
-import numpy as np
-import soundfile as sf
-from mlx_audio.tts.utils import load_model
+from prepare_narration import load_piper_voice, synthesize, synthesize_clone, split_sentences
 
 
 def main(request_file):
     request = json.loads(Path(request_file).read_text(encoding="utf-8"))
+    sentences = split_sentences(request["text"])
+    output = Path(request["output"])
+    if request.get("voice"):
+        synthesize(load_piper_voice(request["voice"]), sentences, output, portrait=False)
+        return
+
+    from mlx_audio.tts.utils import load_model
+
     model = load_model(os.environ.get("WORKBENCH_VOICE_CLONE_MODEL", "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-bf16"))
-    results = list(model.generate(text=request["text"], ref_audio=request["audio"], ref_text=request["transcript"]))
-    if not results:
-        raise RuntimeError("Voice clone returned no preview")
-    result = results[-1]
-    sf.write(request["output"], np.asarray(result.audio, dtype=np.float32), int(result.sample_rate), subtype="PCM_16")
+    synthesize_clone(model, request["audio"], request["transcript"], sentences, output, portrait=False)
 
 
 if __name__ == "__main__":

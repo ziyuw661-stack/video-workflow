@@ -21,9 +21,24 @@ async function request(url, token, { method = 'GET', body, http = fetch, csv = f
   const parsed = new URL(url, base);
   if (parsed.protocol !== 'https:' || parsed.hostname !== 'youtubereporting.googleapis.com')
     throw new Error('Reporting 下载地址不属于 Google 官方 API');
-  const response = await http(parsed, { method, headers: { Authorization: 'Bearer ' + token,
-    ...(body ? { 'Content-Type': 'application/json' } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}),
-    redirect: 'error', signal: AbortSignal.timeout(30000) });
+  let response;
+  const attempts = method === 'GET' ? 3 : 1;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      response = await http(parsed, { method, headers: { Authorization: 'Bearer ' + token,
+        ...(body ? { 'Content-Type': 'application/json' } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}),
+        redirect: 'error', signal: AbortSignal.timeout(30000) });
+      break;
+    } catch (problem) {
+      if (attempt === attempts) {
+        const stage = csv ? 'CSV 下载' : parsed.pathname.endsWith('/reportTypes') ? '报表类型读取' :
+          parsed.pathname.endsWith('/reports') ? '报表清单读取' : '任务读取';
+        throw Object.assign(new Error('YouTube Reporting ' + stage + '连接中断（已重试 ' + attempts + ' 次）'),
+          { cause: problem, networkStage: stage });
+      }
+      await new Promise(resolve => setTimeout(resolve, 300 * attempt));
+    }
+  }
   if (!response.ok) throw apiError(response, await response.json().catch(() => ({})));
   if (csv) {
     const length = Number(response.headers?.get?.('content-length'));

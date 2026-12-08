@@ -16,7 +16,16 @@ const collections = ['accounts', 'videos', 'tasks', 'materials', 'pool', 'revenu
 const emptyData = () => ({ seq: 1, settings: {}, ...Object.fromEntries(collections.map(key => [key, []])) });
 const maxAge = 7 * 24 * 60 * 60;
 const materialFields = ['title', 'type', 'platform', 'direction', 'url', 'status', 'hook', 'structure', 'reusable', 'date'];
-const publicUser = user => ({ email: user.email, name: user.name, role: user.role });
+const publicUser = user => ({ email: user.email, name: user.name, role: user.role,
+  googleLinked: Boolean(user.googleSub), hasPassword: Boolean(user.key),
+  avatar: user.googleSub ? googleAvatar(user.googleAvatar) : null });
+function googleAvatar(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && /^(?:lh[0-9]+\.)?googleusercontent\.com$/.test(url.hostname) &&
+      !url.username && !url.password && !url.port && value.length <= 2048 ? url.href : null;
+  } catch { return null; }
+}
 
 function sharedMaterials(rows) {
   return rows.filter(row => row && Number.isSafeInteger(row.id) && row.id > 0)
@@ -145,6 +154,41 @@ async function openTeam(root, origin, localSignup = false) {
       });
       return { value: { url } };
     }
+    if (action === 'profile') {
+      if (!user) throw fail('请先登录工作台', 401);
+      const name = typeof body?.name === 'string' ? body.name.trim() : '';
+      if (!name || name.length > 40) throw fail('姓名须为 1–40 个字');
+      const updated = await mutate(next => {
+        const member = next.users.find(row => row.id === user.id);
+        if (!member) throw fail('账号不存在', 404);
+        member.name = name;
+        return publicUser(member);
+      });
+      return { value: { user: updated } };
+    }
+    if (action === 'change-password') {
+      if (!user) throw fail('请先登录工作台', 401);
+      limit(req);
+      const oldPassword = body?.currentPassword;
+      const newPassword = body?.newPassword;
+      if (typeof oldPassword !== 'string' || typeof newPassword !== 'string' ||
+        newPassword.length < 12 || newPassword.length > 128) throw fail('请输入当前密码和 12–128 位新密码');
+      const key = await derive(oldPassword, user.salt, 64);
+      if (!timingSafeEqual(key, Buffer.from(user.key, 'hex'))) throw fail('当前密码不正确', 401);
+      if (oldPassword === newPassword) throw fail('新密码不能与当前密码相同');
+      const salt = randomBytes(16).toString('hex');
+      const replacement = (await derive(newPassword, salt, 64)).toString('hex');
+      await mutate(next => {
+        const member = next.users.find(row => row.id === user.id);
+        if (!member || member.key !== user.key) throw fail('账号资料已变化，请重新登录', 409);
+        member.key = replacement;
+        member.salt = salt;
+        // Keep the current session; other devices must sign in again.
+        const currentHash = digest(cookieToken(req) || '');
+        next.sessions = next.sessions.filter(row => row.id !== user.id || row.hash === currentHash);
+      });
+      return { value: { ok: true } };
+    }
     const registrationAction = localSignup ? 'register' : 'accept';
     if (![registrationAction, 'login'].includes(action)) throw fail('页面不存在', 404);
     limit(req);
@@ -200,16 +244,18 @@ async function openTeam(root, origin, localSignup = false) {
         (email.endsWith('@gmail.com') || Boolean(identity.hd)) && !member.googleSub);
     if (!current || current.email !== email) throw fail('该 Google 邮箱尚未关联 ORIN 账号，请先用邮箱注册或登录', 403);
     const session = token();
-    await mutate(next => {
+    const updated = await mutate(next => {
       const member = next.users.find(row => row.id === current.id);
       if (!member || (member.googleSub && member.googleSub !== identity.sub)) throw fail('Google 账号与 ORIN 账号不匹配', 403);
       member.googleSub = identity.sub;
+      member.googleAvatar = googleAvatar(identity.picture);
       const prior = cookieToken(req);
       const now = Date.now();
       next.sessions = next.sessions.filter(row => row.expires > now && (!validToken(prior) || row.hash !== digest(prior)));
       next.sessions.push({ id: member.id, hash: digest(session), expires: now + maxAge * 1000 });
+      return publicUser(member);
     });
-    return { user: publicUser(current), cookie: cookie(session, maxAge) };
+    return { user: updated, cookie: cookie(session, maxAge) };
   }
   function projected(db, id) {
     const data = db.workspaces[id];

@@ -315,6 +315,10 @@ function createPlatformSync({ readData, transact, privateDir, tiktok }) {
           row.failureCount = 0;
           delete row.retryAt;
           row.latest = { ...sample, source: config.method, collectedAt: row.attemptedAt };
+          if (config.method === 'youtube-official' && sample.avatar) {
+            row.profile = { ...row.profile, name: sample.name || row.profile?.name,
+              avatar: sample.avatar, sampledAt: row.attemptedAt };
+          }
           if (config.platform === 'YouTube' || config.method === 'tiktok-official') {
             const date = calendarDay.format(now);
             if (config.method === 'youtube-official') {

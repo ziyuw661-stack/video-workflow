@@ -40,7 +40,9 @@ async function youtubeReady(dir, id) {
 }
 
 async function tokenRequest(fields) {
-  const response = await fetch(tokenEndpoint, { method: 'POST', redirect: 'error', body: new URLSearchParams(fields), signal: AbortSignal.timeout(30000) });
+  const response = await networkFetch(fields.grant_type === 'refresh_token' ? 'Google OAuth 令牌刷新' : 'Google OAuth 授权',
+    fields.grant_type === 'refresh_token' ? 3 : 1, () => fetch(tokenEndpoint, { method: 'POST', redirect: 'error',
+      body: new URLSearchParams(fields), signal: AbortSignal.timeout(30000) }));
   if (!response.ok) {
     const problem = await response.json().catch(() => ({}));
     const invalid = response.status === 401 || ['invalid_grant', 'invalid_client', 'unauthorized_client'].includes(problem.error);
@@ -50,11 +52,22 @@ async function tokenRequest(fields) {
   return response.json();
 }
 
+async function networkFetch(stage, attempts, call) {
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try { return await call(); }
+    catch (problem) {
+      if (attempt === attempts) throw Object.assign(error(stage + '连接中断（已尝试 ' + attempts + ' 次）'), { cause: problem });
+      await new Promise(resolve => setTimeout(resolve, 300 * attempt));
+    }
+  }
+}
+
 async function channelFor(accessToken, profile = false) {
   const parts = profile ? 'id,snippet,statistics' : 'id,snippet';
-  const response = await fetch(api + '/youtube/v3/channels?part=' + parts + '&mine=true&maxResults=50', {
-    headers: { Authorization: 'Bearer ' + accessToken }, redirect: 'error', signal: AbortSignal.timeout(30000)
-  });
+  const response = await networkFetch('YouTube 频道校验', 3, () =>
+    fetch(api + '/youtube/v3/channels?part=' + parts + '&mine=true&maxResults=50', {
+      headers: { Authorization: 'Bearer ' + accessToken }, redirect: 'error', signal: AbortSignal.timeout(30000)
+    }));
   if (!response.ok) throw error('无法验证 YouTube 频道。请启用 YouTube Data API 并检查授权范围。');
   const payload = await response.json();
   if (payload.items?.length !== 1 || payload.nextPageToken) throw error('OAuth 未对应唯一频道，请重新选择目标频道');
@@ -231,6 +244,7 @@ async function readYoutubeOperations(privateDir, accountId, expectedChannel) {
   if (items?.length !== 1 || items[0].id !== expectedChannel) throw error('Google 返回的频道与目标账号不一致');
   const channel = items[0];
   const statistics = channel.statistics || {};
+  const thumbnail = channel.snippet?.thumbnails?.default?.url;
   const uploads = channel.contentDetails?.relatedPlaylists?.uploads;
   if (!uploads) throw error('YouTube 未提供该频道的上传列表');
   const playlist = await get('playlistItems', { part: 'contentDetails', playlistId: uploads, maxResults: '50' });
@@ -239,12 +253,13 @@ async function readYoutubeOperations(privateDir, accountId, expectedChannel) {
   const count = value => /^\d+$/.test(value || '') && Number.isSafeInteger(Number(value)) ? Number(value) : null;
   return {
     name: channel.snippet?.title,
+    avatar: /^https:\/\/yt3\.(?:googleusercontent\.com|ggpht\.com)\//.test(thumbnail || '') ? thumbnail : null,
     followers: statistics.hiddenSubscriberCount ? null : count(statistics.subscriberCount),
     videoCount: count(statistics.videoCount),
     channelViews: count(statistics.viewCount),
     complete: !playlist.nextPageToken && ids.length === (playlist.items || []).length && (videos.items || []).length === ids.length,
     videos: (videos.items || []).filter(row => row.snippet?.channelId === expectedChannel).map(row => ({
-      id: row.id, title: row.snippet.title, publishedAt: row.snippet.publishedAt,
+      id: row.id, title: row.snippet.title, description: row.snippet.description || '', publishedAt: row.snippet.publishedAt,
       url: 'https://www.youtube.com/watch?v=' + row.id,
       views: count(row.statistics?.viewCount), likes: count(row.statistics?.likeCount), comments: count(row.statistics?.commentCount)
     }))
@@ -355,21 +370,14 @@ function createYoutubeConnections(origin) {
     const handle = channel.snippet?.customUrl;
     const profile = { id: channel.id, name: String(channel.snippet?.title || channel.id).slice(0, 150),
       handle: typeof handle === 'string' && /^@[^/?#]+$/.test(handle) ? handle : null,
-      avatar: /^https:\/\/yt3\.googleusercontent\.com\//.test(thumbnail || '') ? thumbnail : null,
+      avatar: /^https:\/\/yt3\.(?:googleusercontent\.com|ggpht\.com)\//.test(thumbnail || '') ? thumbnail : null,
       followers: !channel.statistics?.hiddenSubscriberCount && /^\d+$/.test(subscribers ?? '') &&
         Number.isSafeInteger(Number(subscribers)) ? Number(subscribers) : null };
-    const entry = { memberId, profile, expires: Date.now() + lifetime,
+    const entry = { memberId, accountId: draft.accountId, profile, expires: Date.now() + lifetime,
       credential: { refresh_token: tokens.refresh_token, client_id: client.client_id, channelId: profile.id, channelName: profile.name } };
-    if (!draft.accountId) {
-      const confirmation = randomBytes(24).toString('base64url');
-      confirmations.set(confirmation, entry);
-      return { result: 'confirm', confirmation };
-    }
-    await serialize(memberId, async () => {
-      if (save) await saveConnection(dir, entry, draft.accountId, save);
-      else await storeToken(dir, await getAccount(draft.accountId), entry);
-    });
-    return { accountId: draft.accountId, result: 'connected' };
+    const confirmation = randomBytes(24).toString('base64url');
+    confirmations.set(confirmation, entry);
+    return { accountId: draft.accountId, result: 'confirm', confirmation };
   }
 
   async function serialize(memberId, job) {
@@ -419,7 +427,7 @@ function createYoutubeConnections(origin) {
       if (action === 'cancel') { confirmations.delete(key); return { cancelled: true }; }
       if (action !== 'save') throw connectionError(400, '未知频道确认操作');
       const bound = (await savedChannels(dir)).find(row => row.channelId === entry.profile.id);
-      const id = await saveConnection(dir, entry, bound?.id, save);
+      const id = await saveConnection(dir, entry, entry.accountId || bound?.id, save);
       confirmations.delete(key);
       return { id };
     });

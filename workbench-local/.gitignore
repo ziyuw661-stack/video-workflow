@@ -24,3 +24,6 @@
 /*.bundle
 /test-output.txt
 /.tmp*/
+
+/.orin-local/
+.DS_Store

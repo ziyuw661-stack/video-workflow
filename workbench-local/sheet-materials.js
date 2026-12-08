@@ -4,10 +4,15 @@ const path = require('node:path');
 const http = require('node:http');
 const { randomBytes, createHash, randomUUID } = require('node:crypto');
 
+if (require.main === module) {
+  try { process.loadEnvFile(path.join(__dirname, '.env')); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; }
+}
+
 const scope = 'https://www.googleapis.com/auth/spreadsheets.readonly';
-const sheetId = '1gRkRJyvbBtZTJKTDb51pPytKXq3d3HQa2RZMmCSjWSU';
-const tabId = 2109051020;
-const tabName = '爆款结果';
+const sheetId = process.env.ORIN_SHARED_SHEET_ID || '';
+const tabId = Number(process.env.ORIN_SHARED_SHEET_TAB_ID || 0);
+const tabName = process.env.ORIN_SHARED_SHEET_TAB_NAME || '工作表1';
 const sheetUrl = 'https://docs.google.com/spreadsheets/d/' + sheetId + '/edit?gid=' + tabId;
 const columns = ['日期', '类别', '平台', '中文标题', '英文原标题', '频道', '播放量', '链接', '发布时间'];
 const privateDir = path.join(__dirname, '.video-private');
@@ -122,6 +127,7 @@ function cachedMaterials(error) {
 }
 
 async function refreshMaterials(force, refreshMode = 'request') {
+  if (!sheetId) return { history: [], items: [], today: chinaDay.format(new Date()), todayCount: 0 };
   if (inFlight) return inFlight;
   if (!force && failure && Date.now() - failure.at < retryMs) {
     const cached = cachedMaterials(failure.error);
@@ -154,6 +160,7 @@ async function refreshMaterials(force, refreshMode = 'request') {
 }
 
 function startMaterialsRefresh() {
+  if (!sheetId) return;
   const refresh = () => refreshMaterials(true, 'background').catch(error => {
     console.error('Google 表格后台读取失败：', error.status ? error.message : '内部错误');
   });
@@ -162,6 +169,7 @@ function startMaterialsRefresh() {
 }
 
 async function authorize() {
+  if (!sheetId) throw fail(400, '请先在 .env 配置团队表格 ID。');
   const client = await getClient();
   const verifier = randomBytes(48).toString('base64url');
   const state = randomBytes(24).toString('base64url');
