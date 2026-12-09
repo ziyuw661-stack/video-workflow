@@ -1423,6 +1423,7 @@ main[data-page="styleStudio"] { width: min(calc(100% - 40px), 1120px); font-size
 .studio-section-head h2 { font-size: 16px; }
 .studio-section-head span { font-size: 12px; }
 .studio-card-grid { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 10px; }
+.studio-section[aria-labelledby="studio-formats-title"] .studio-card-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
 .studio-card { min-width: 0; padding: 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); display: grid; gap: 5px; align-content: start; }
 .studio-card h3 { font-size: 14px; overflow-wrap: anywhere; }
 .studio-card h3 small { color: var(--accent); font-size: 11px; }
@@ -1890,12 +1891,8 @@ main[data-page="create"] #nl-input:focus { border-color: var(--accent); box-shad
 .create-prompt-error { color: #b42318; }
 .create-prompt-success { color: #067647; }
 .create-page-library { flex: 1; display: grid; grid-template-columns: minmax(0, 1.85fr) minmax(265px, 1fr); gap: 12px; }
-.create-styles { container-name: recommended-styles; container-type: inline-size; }
 .create-side-section { display: flex; flex-direction: column; }
 .create-style-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
-@container recommended-styles (min-width: 520px) {
-  .create-style-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-}
 .create-style-card { min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); color: var(--ink); }
 .create-style-card:focus-within { border-color: var(--accent); }
 .create-style-cover { position: relative; display: block; width: 100%; height: clamp(88px, 16dvh, 126px); padding: 0; border: 0; border-radius: 0; background: var(--canvas); }

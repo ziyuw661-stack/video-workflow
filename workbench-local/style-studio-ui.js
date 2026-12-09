@@ -45,9 +45,7 @@ const studioVoiceLabel = id => studioVoices[studioVoiceAliases[id] || id] || '�
 const studioVideo = id => id ? `<video controls preload="metadata" playsinline src="/api/style/preview/${h(id)}"></video>` : '';
 function studioCards() {
   const modules = [['slideshow','动态图文解说','图文、配音、字幕','slideshow'],
-    ['whiteboard_handwrite','白板讲解','可选分区展示或持笔书写','whiteboard-handwrite'],
-    ['stickman_story','基础火柴人动作','简单姿势切换与原创旁白','stickman-story'],
-    ['pet_cartoon','基础二维宠物动作','几何角色与简单动作','pet-cartoon']];
+    ['whiteboard_handwrite','白板讲解','可选分区展示或持笔书写','whiteboard-handwrite']];
   return modules.map(([key, name, note, slug]) => `<article class="studio-card"><div class="studio-card-art ${key}"><video controls muted playsinline preload="metadata" poster="/style-demos/${slug}.jpg" src="/style-demos/${slug}.mp4"></video></div>
     <h3>${name}</h3><p>${note}</p>${button('使用此风格','studioUseModule',key,'primary')}</article>`).join('');
 }

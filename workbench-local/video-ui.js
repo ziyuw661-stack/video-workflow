@@ -1045,7 +1045,7 @@ function homeRecentCompact() {
 }
 renderers.create = () => {
   if (!styleStudioState && !styleStudioLoading && typeof loadStyleStudio === 'function') loadStyleStudio().then(() => { if (route === 'create') render(); }).catch(error => status(error.message, true));
-  const recommended = flowStyles().filter(style => style.id.startsWith('preset:') && style.sample);
+  const recommended = flowStyles().filter(style => ['preset:slideshow', 'preset:whiteboard_handwrite'].includes(style.id) && style.sample);
   return `<section class="video-create-home video-create-home-v2" aria-labelledby="video-create-title">
     <header class="create-page-heading">
       <h1 id="video-create-title">创建视频</h1>
